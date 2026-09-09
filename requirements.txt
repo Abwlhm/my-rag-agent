@@ -1,0 +1,15 @@
+# ===== Web 后端 =====
+fastapi
+uvicorn
+
+# ===== Web 前端（Gradio） =====
+gradio
+
+# ===== 前端拉取后端 SSE 流用 =====
+httpx
+
+# ===== 对话 Agent / LLM（与 create_agent.py 同一套，按需装） =====
+langchain
+langchain-deepseek
+langgraph
+python-dotenv
