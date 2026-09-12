@@ -1,6 +1,5 @@
 import logging
 from pymilvus import MilvusClient
-from langchain_core.documents import Document
 from rich import print as rprint
 from test.embed import embedding_model
 
@@ -59,12 +58,12 @@ def upsertToMilvus(data: list[dict]):
     logger.info("-" * 50)
 
 
-def retrieve(query_vector: list[float], limit: int = 10):
+def retrieve(query_vector: list[float], limit: int = 10) -> list[dict]:
     results = client.search(
         collection_name=collection_name,
         data=[query_vector],
         limit=limit,
-        output_fields=["id" ,"text", "source"],
+        output_fields=["id", "text", "source", "metadata"],
     )
     return results[0]
 
