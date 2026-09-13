@@ -1,3 +1,4 @@
+import asyncio
 import os
 from typing import Any, Optional, Sequence
 
@@ -38,23 +39,53 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         query: str,
         callbacks: Optional[Callbacks] = None,
     ) -> Sequence[Document]:
-        """对检索到的文档按与 query 的相关性重排，返回前 top_n 个中
-        relevance_score 不低于 score_threshold 的文档"""
+        """同步入口占位：本重排器只实现异步版本。
+
+        必须保留此方法——基类 BaseDocumentCompressor 把它声明为抽象方法
+        （BaseDocumentCompressor.__abstractmethods__ == {'compress_documents'}），
+        删掉该定义会让 SiliconFlowRerank 变成抽象类、无法实例化。
+
+        这里刻意不提供同步实现，让调用立即抛出明确错误，
+        避免「以为在用同步版」、实际却悄悄跑线程的隐式行为。
+        正确用法：await compressor.acompress_documents(documents=..., query=...)
+        """
+        raise NotImplementedError(
+            "SiliconFlowRerank 只提供异步重排，请改用 "
+            "await compressor.acompress_documents(documents=..., query=...)"
+        )
+
+    async def acompress_documents(
+        self,
+        documents: Sequence[Document],
+        query: str,
+        callbacks: Optional[Callbacks] = None,
+    ) -> Sequence[Document]:
+        """异步版：对检索到的文档按与 query 的相关性重排。
+
+        这里重写了 LangChain 基类 BaseDocumentCompressor 的同名方法。
+        基类的默认实现是 run_in_executor(同步版)——只是换个线程执行；
+        本实现改用 httpx.AsyncClient 发真正的异步 HTTP 请求，
+        await 等待网络响应期间事件循环可以继续调度其它协程。
+
+        逻辑与最初同步版的 compress_documents 完全一致：返回前 top_n 个中
+        relevance_score 不低于 score_threshold 的文档。
+        """
         if not documents:  # 空列表直接返回，避免无意义的网络请求
             return []
 
         # 1) 调用 SiliconFlow 重排接口：POST {base_url}/rerank
-        response = httpx.post(
-            f"{self.base_url.rstrip('/')}/rerank",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json={
-                "model": self.model,
-                "query": query,
-                "documents": [doc.page_content for doc in documents],
-                "top_n": self.top_n,
-            },
-            timeout=self.timeout,
-        )
+        #    用 async with 管理连接生命周期，退出时自动关闭连接池
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{self.base_url.rstrip('/')}/rerank",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "query": query,
+                    "documents": [doc.page_content for doc in documents],
+                    "top_n": self.top_n,
+                },
+            )
         response.raise_for_status()  # 非 2xx 直接抛错，便于定位问题
         results: Any = response.json()["results"]  # [{index, relevance_score}, ...]
 
@@ -78,7 +109,7 @@ class SiliconFlowRerank(BaseDocumentCompressor):
 compressor = SiliconFlowRerank(top_n=os.getenv("TOP_N_Reranker", 3))
 
 
-def get_rerank_chunks(retrieve_chunks, query: str) -> Sequence[Document]:
+async def aget_rerank_chunks(retrieve_chunks, query: str) -> Sequence[Document]:
     """把 Milvus 的检索结果转成 Document 后做重排"""
     retrieve_docs = [
         Document(
@@ -86,10 +117,11 @@ def get_rerank_chunks(retrieve_chunks, query: str) -> Sequence[Document]:
         )
         for chunk in retrieve_chunks
     ]
-    return compressor.compress_documents(documents=retrieve_docs, query=query)
+    return await compressor.acompress_documents(documents=retrieve_docs, query=query)
 
 
-if __name__ == "__main__":
+async def main():
+    """异步冒烟测试：直接验证 acompress_documents"""
     docs = [
         Document(page_content="水果", metadata={"i": 0}),
         Document(page_content="桌子", metadata={"i": 1}),
@@ -99,5 +131,9 @@ if __name__ == "__main__":
     ]
     query = "西瓜"
     print(f"Query: {query}")
-    for d in compressor.compress_documents(documents=docs, query=query):
+    for d in await compressor.acompress_documents(documents=docs, query=query):
         print(f"{d.page_content} | relevance_score={d.metadata['relevance_score']:.5f}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
