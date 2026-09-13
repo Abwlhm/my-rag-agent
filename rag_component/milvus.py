@@ -9,10 +9,10 @@ from rag_component.embed import embedding_model
 # 说明：AsyncMilvusClient 构造时不会真正建立连接（已确认 __init__ 不触碰事件循环），
 #       首次发起请求时由内部 _get_connection() 自动建连（懒加载），
 #       所以可以在模块级安全地创建它。
-client = AsyncMilvusClient("http://localhost:19530")
 db_name = "rag_demo"
 collection_name = "docs"
 Embedding_DIM = 4096
+client = AsyncMilvusClient(uri="http://localhost:19530", db_name=db_name)
 
 logger = logging.getLogger(__name__)
 
@@ -22,20 +22,6 @@ async def create_docs_collec():
 
     与同步版逻辑完全一致，只是每个网络调用都加了 await。
     """
-    # 列出已有数据库（异步 RPC）
-    existed_databases = await client.list_databases()
-
-    logger.debug("Existed_databases:")
-    for db in existed_databases:
-        logger.debug(db)
-    logger.debug("-" * 50)
-
-    # 目标数据库不存在则先创建
-    if db_name not in existed_databases:
-        await client.create_database(db_name=db_name)
-
-    # 切换当前 database，后续操作都在这个库内进行
-    await client.use_database(db_name=db_name)
 
     # 集合已存在则先删除，保证每次都是全新数据
     if await client.has_collection(collection_name=collection_name):
@@ -49,10 +35,10 @@ async def create_docs_collec():
         metric_type="COSINE",
         auto_id=False,
     )
-    await list_collections()
+    await _list_collections()
 
 
-async def list_collections():
+async def _list_collections():
     """打印当前库中所有集合名：异步版"""
     existed_collections = await client.list_collections()
     logger.info("Existed collections:")
@@ -100,7 +86,7 @@ async def main():
         await client.create_database(db_name=db_name)
     await client.use_database(db_name=db_name)
 
-    await list_collections()
+    await _list_collections()
     # 注意：原同步版这里写成 has_collections（多了个 s）会抛 AttributeError，
     #       改为异步版时一并修正为 has_collection
     if await client.has_collection(collection_name=collection_name):
@@ -112,7 +98,7 @@ async def main():
         auto_id=False,
     )
 
-    await list_collections()
+    await _list_collections()
     metadata = await client.describe_collection(collection_name=collection_name)
     rprint(metadata)
 

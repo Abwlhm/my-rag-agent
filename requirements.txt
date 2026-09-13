@@ -13,3 +13,8 @@ langchain
 langchain-deepseek
 langgraph
 python-dotenv
+
+# ===== 持久记忆：Postgres checkpointer（agent_core/rag_agent.py 用） =====
+langgraph-checkpoint-postgres
+psycopg[binary]
+psycopg-pool

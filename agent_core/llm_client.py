@@ -1,26 +1,13 @@
-"""
-llm_client.py —— LLM / Agent 构造与流式调用
-
-本文件尽量参考 create_agent.py 的写法：
-    1. init_chat_model(...) 构造 DeepSeek 模型（读取 .env 配置）
-    2. create_agent(...)    构造一个最简单的 Agent（无工具、无持久化）
-    3. agent.astream(..., stream_mode="messages") 逐块拿到回答文本
-
-和 create_agent.py 的区别：
-    - 去掉了 Postgres 记忆（checkpointer），使原型尽可能简单。
-    - 多轮上下文由调用方把"完整历史"作为 messages 传进来即可，
-      因此 create_agent 每次调用都是无状态的一次推理，便于 Web 并发。
-"""
 import os
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
+from langgraph.constants import TAG_NOSTREAM
+from pydantic import BaseModel, Field
 
-# 读取项目根目录 .env 中的密钥/地址配置
-load_dotenv()
+load_dotenv(override=True)
 
-# ---------- 模型构造：与 create_agent.py 保持一致 ----------
 llm = init_chat_model(
     model=os.getenv("DeepSeek_MODEL"),
     model_provider="deepseek",
@@ -30,40 +17,39 @@ llm = init_chat_model(
     reasoning_effort="low",
     configurable_fields=("extra_body",),
     model_kwargs={"tools": []},
-    extra_body={"enable_thinking": False},  # 关闭 DeepSeek 深度思考，让输出更简单直接
-)
-
-# ---------- Agent 构造 ----------
-# 原型阶段不加工具，也不用 checkpointer；
-# 系统提示词在这里统一配置（create_agent 会自动把它加进消息里）。
-agent = create_agent(
-    model=llm,
-    tools=[],
-    system_prompt="你是专业助手",  # 想换角色设定改这里即可
+    extra_body={
+        "thinking": {"type": "disabled"}
+    },  # 关闭 DeepSeek 深度思考，让输出更简单直接
 )
 
 
-async def ask_stream(messages: list[dict]):
-    """把一组对话消息喂给 Agent，流式产出回答文本。
+class RouteDecision(BaseModel):
+    """路由分类结果（交给模型以结构化输出的形式填写）"""
 
-    参数 messages 是 OpenAI 风格的消息列表，例如：
-        [
-            {"role": "user", "content": "你好"},
-            {"role": "assistant", "content": "你好！有什么可以帮你？"},
-            {"role": "user", "content": "介绍一下你自己"},
-        ]
+    need_retrieve: bool = Field(
+        description=(
+            "true = 必须查询企业知识库才能回答（套餐、资费、政策、规则等业务事实）；"
+            "false = 不需要查库（寒暄、闲聊、通用常识、写作/编程等）"
+        )
+    )
 
-    用法：async for 一段一段地取：
-        async for text in ask_stream(messages):
-            print(text, end="")
-    """
-    # stream_mode="messages"：会按"新生成的每条消息"逐个吐出 chunk
-    async for chunk in agent.astream(
-        {"messages": messages},
-        stream_mode="messages",
-        version="v1",
-    ):
-        # 每个 chunk 形如 (消息片段, 元数据)；取 .content 就是要追加的文本
-        content = chunk[0].content
-        if content:      # 跳过空片段
-            yield content
+
+# 路由专用模型，做了三件事：
+# 1) with_structured_output：把模型输出约束成 RouteDecision，
+#    省去自己解析自由文本（模型必须回一个符合 schema 的结构化结果）。
+# 2) configurable.extra_body 里关掉思考模式（thinking=disabled）：
+#    deepseek-flash 默认开启思考，而思考模式不支持 function calling 所需的
+#    tool_choice，会直接报 400「Thinking mode does not support this tool_choice」。
+#    注意参数名必须是官方的 thinking={"type":"disabled"}；
+#    百炼风格的 enable_thinking 会被官方 API 静默忽略，等于没关。
+#    这样只影响路由这一次调用，主回答用的 llm 行为不变。
+#    （依赖 llm_client.py 中 configurable_fields=("extra_body",)，否则覆盖不生效。）
+# 3) tags=[TAG_NOSTREAM]：给这次调用打上"不推流"标签。
+#    stream_mode="messages" 会把节点内所有 chat model 的 token 都推给用户，
+#    带上该标签后 langgraph 不会登记这次调用，分类过程就不会混进最终答案里。
+route_llm = llm.with_structured_output(RouteDecision).with_config(
+    {
+        "tags": [TAG_NOSTREAM],
+        "configurable": {"extra_body": {"thinking": {"type": "disabled"}}},
+    }
+)

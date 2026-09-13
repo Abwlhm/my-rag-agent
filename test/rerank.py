@@ -106,7 +106,7 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         return reranked_docs
 
 
-compressor = SiliconFlowRerank(top_n=os.getenv("TOP_N_Reranker", 3))
+compressor = SiliconFlowRerank(top_n=os.getenv("TOP_N_RERANK", 3))
 
 
 async def aget_rerank_chunks(retrieve_chunks, query: str) -> Sequence[Document]:

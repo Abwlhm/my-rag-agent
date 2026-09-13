@@ -14,7 +14,27 @@ db_name = "rag_demo"
 collection_name = "docs"
 Embedding_DIM = 4096
 
+logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s:%(name)s:%(lineno)d:%(message)s"
+    )
 logger = logging.getLogger(__name__)
+
+async def create_rag_db():
+
+    existed_databases = await client.list_databases()
+
+    logger.info("Existed_databases:")
+    for db in existed_databases:
+        logger.info(db)
+    logger.info("-" * 50)
+
+    if db_name not in existed_databases:
+        await client.create_database(db_name=db_name)
+
+    logger.info("Existed_databases:")
+    for db in await client.list_databases():
+        logger.info(db)
+    logger.info("-" * 50)
 
 
 async def create_docs_collec():
@@ -25,10 +45,10 @@ async def create_docs_collec():
     # 列出已有数据库（异步 RPC）
     existed_databases = await client.list_databases()
 
-    logger.debug("Existed_databases:")
+    logger.info("Existed_databases:")
     for db in existed_databases:
-        logger.debug(db)
-    logger.debug("-" * 50)
+        logger.info(db)
+    logger.info("-" * 50)
 
     # 目标数据库不存在则先创建
     if db_name not in existed_databases:
@@ -167,4 +187,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(create_rag_db())

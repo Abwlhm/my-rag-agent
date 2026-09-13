@@ -9,8 +9,7 @@ chat_agent.py —— 对话 Agent 的业务封装
 都不需要关心 LLM / Agent 的细节，只需要调用本函数。
 """
 
-from . import llm_client
-
+from agent_core.rag_agent import ask_stream
 
 async def get_answer_stream(query: str, history: list[dict]):
     """根据最新提问与历史对话，流式生成回答文本。
@@ -26,8 +25,8 @@ async def get_answer_stream(query: str, history: list[dict]):
     """
     # 1) 组消息：历史对话 + 最新提问
     #    系统提示词已由 create_agent 内部处理，这里不用再拼 system。
-    messages = list(history or []) + [{"role": "user", "content": query}]
+    # messages = list(history or []) + [{"role": "user", "content": query}]
 
     # 2) 交给 llm_client，逐段转发
-    async for part in llm_client.ask_stream(messages):
+    async for part in ask_stream(query):
         yield part

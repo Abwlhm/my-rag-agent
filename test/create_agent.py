@@ -45,6 +45,8 @@ async def chat(query: str, thread_id: str):
 
         config = {"configurable": {"thread_id": thread_id}}
 
+        print("=" * 30, "-> Answer <-", "=" * 30)
+
         async for chunk in agent.astream(
             input={"messages": [{"role": "user", "content": query}]},
             config=config,
@@ -52,16 +54,21 @@ async def chat(query: str, thread_id: str):
             version="v1",
         ):
             print(chunk[0].content, end="", flush=True)
+        print()
+        print("=" * 30, "-> Answer <-", "=" * 30)
+        print("=" * 30, "-> History <-", "=" * 30)
 
-        # history_checkpoints = [
-        #     state async for state in agent.aget_state_history(config=config)
-        # ]
-        # rprint(history_checkpoints[-1])
+        history_checkpoints = [
+            state async for state in agent.aget_state_history(config=config)
+        ]
+        rprint(history_checkpoints)
+
+        print("=" * 30, "-> History <-", "=" * 30)
 
 
 if __name__ == "__main__":
-    query = "请介绍一下马斯克"
-    thread_id = "thread_01"
+    query = "我刚才问了什么？"
+    thread_id = "thread_test00"
 
     asyncio.run(chat(query, thread_id), loop_factory=asyncio.SelectorEventLoop)
 

@@ -27,7 +27,9 @@ class SiliconFlowRerank(BaseDocumentCompressor):
     model: Optional[str] = Field(
         default_factory=lambda: os.getenv("SiliconFlow_Reranker_MODEL")
     )
-    top_n: int = 3  # 重排后返回前 top_n 个（0 或负数表示全部返回）
+    top_n: int = Field(
+        default_factory=lambda: int(os.getenv("TOP_N_RERANK", 3))
+    )  # 重排后返回前 top_n 个（0 或负数表示全部返回）
     score_threshold: float = Field(
         default_factory=lambda: float(os.getenv("SCORE_THRESHOLD_RERANK", "0.1"))
     )  # relevance_score 低于该阈值的文档会被过滤（设为 0 或负数即等价于不过滤）
@@ -106,10 +108,12 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         return reranked_docs
 
 
-compressor = SiliconFlowRerank(top_n=os.getenv("TOP_N_Reranker", 3))
+compressor = SiliconFlowRerank()
 
 
-async def aget_rerank_chunks(retrieve_chunks, query: str) -> Sequence[Document]:
+async def aget_rerank_chunks(
+    retrieve_chunks: list[dict], query: str
+) -> Sequence[Document]:
     """把 Milvus 的检索结果转成 Document 后做重排"""
     retrieve_docs = [
         Document(
