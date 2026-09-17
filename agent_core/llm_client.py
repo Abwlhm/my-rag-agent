@@ -53,3 +53,14 @@ route_llm = llm.with_structured_output(RouteDecision).with_config(
         "configurable": {"extra_body": {"thinking": {"type": "disabled"}}},
     }
 )
+
+# 改写属于"幕后调用"，绝不能把它的输出推给用户：
+# 1) tags=[TAG_NOSTREAM]：langgraph 不登记这次调用 → 不会混进回答的 token 流；
+# 2) thinking=disabled：只关这一次调用的思考模式（省钱、提速；依赖 llm_client
+#    里 configurable_fields=("extra_body",) 的声明，否则覆盖会被静默忽略）。
+condense_llm = llm.with_config(
+    {
+        "tags": [TAG_NOSTREAM],
+        "configurable": {"extra_body": {"thinking": {"type": "disabled"}}},
+    }
+)

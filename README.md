@@ -21,7 +21,7 @@
 
 终端 1 —— 启动后端（默认 8000 端口）：
 ```
-python -m uvicorn backend_api.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend_api.main:app --host 127.0.0.1 --port 8000 --loop asyncio:SelectorEventLoop
 ```
 
 终端 2 —— 启动 Gradio 前端（默认 7860 端口）：

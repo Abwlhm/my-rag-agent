@@ -72,4 +72,10 @@ async def chat_stream(req: ChatRequest):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("backend_api.main:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run(
+        "backend_api.main:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=False,
+        loop="asyncio:SelectorEventLoop",
+    )
