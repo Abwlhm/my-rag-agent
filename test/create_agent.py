@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
-DB_URL = "postgresql://postgres:zhddrssw1@localhost:5432/agent_db"
+DB_URL = "postgresql://postgres:zhddrssw1@127.0.0.1:5432/agent_db"
 
 llm = init_chat_model(
     model=os.getenv("DeepSeek_MODEL"),

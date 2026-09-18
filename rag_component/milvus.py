@@ -3,7 +3,7 @@ import logging
 
 from pymilvus import AsyncMilvusClient
 from rich import print as rprint
-from rag_component.embed import embedding_model
+from rag_component.embedding import embedding_model
 
 # ---- 异步 Milvus 客户端 ----
 # 说明：AsyncMilvusClient 构造时不会真正建立连接（已确认 __init__ 不触碰事件循环），
@@ -12,9 +12,31 @@ from rag_component.embed import embedding_model
 db_name = "rag_demo"
 collection_name = "docs"
 Embedding_DIM = 4096
-client = AsyncMilvusClient(uri="http://localhost:19530", db_name=db_name)
+client = AsyncMilvusClient(uri="http://127.0.0.1:19530", db_name=db_name)
 
 logger = logging.getLogger(__name__)
+
+
+async def create_rag_db():
+    global client
+    client = AsyncMilvusClient(uri="http://127.0.0.1:19530")
+
+    existed_databases = await client.list_databases()
+
+    logger.info("================== Existed_databases ==================")
+    for db in existed_databases:
+        logger.info(db)
+    logger.info("================== Existed_databases ==================")
+
+    if db_name not in existed_databases:
+        await client.create_database(db_name=db_name)
+
+    logger.info("================== Existed_databases ==================")
+    for db in await client.list_databases():
+        logger.info(db)
+    logger.info("================== Existed_databases ==================")
+
+    await client.use_database(db_name=db_name)
 
 
 async def create_docs_collec():

@@ -3,13 +3,13 @@ import logging
 
 from pymilvus import AsyncMilvusClient
 from rich import print as rprint
-from test.embed import embedding_model
+from test.embedding import embedding_model
 
 # ---- 异步 Milvus 客户端 ----
 # 说明：AsyncMilvusClient 构造时不会真正建立连接（已确认 __init__ 不触碰事件循环），
 #       首次发起请求时由内部 _get_connection() 自动建连（懒加载），
 #       所以可以在模块级安全地创建它。
-client = AsyncMilvusClient("http://localhost:19530")
+client = AsyncMilvusClient("http://127.0.0.1:19530")
 db_name = "rag_demo"
 collection_name = "docs"
 Embedding_DIM = 4096

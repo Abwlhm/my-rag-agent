@@ -1,32 +1,75 @@
 """
-chat_agent.py —— 对话 Agent 的业务封装
+chat_agent.py —— 对话 Agent 的业务封装（Web 层唯一依赖的入口）
 
-对外只提供一个函数 get_answer_stream(query, history)：
-    把"最新提问 + 历史对话"整理成 Agent 需要的消息格式，
-    再交给 llm_client.ask_stream 一段段取回答。
+对外提供 5 个函数：
+    get_answer_stream(query, thread_id)  流式问答（多轮记忆由服务端维护）
+    list_threads()                       列出所有历史会话（读 PostgreSQL）
+    get_history(thread_id)               读取某个会话的聊天记录
+    delete_thread(thread_id)             删除某个会话的全部持久化数据
+    aclose()                             进程退出时释放数据库连接池
 
-这样一来，FastAPI（后端接口）和 Gradio（前端界面）
-都不需要关心 LLM / Agent 的细节，只需要调用本函数。
+这样 FastAPI（后端接口）不需要关心 LLM / LangGraph / 数据库细节，
+只需要调用这几个函数。多轮对话的"历史"由 checkpointer 按 thread_id
+在 PostgreSQL 里读写，前端只负责生成并透传 thread_id。
 """
 
-from agent_core.rag_agent import ask_stream
+from langchain_core.messages import HumanMessage
 
-async def get_answer_stream(query: str, history: list[dict]):
-    """根据最新提问与历史对话，流式生成回答文本。
+# 按职责分开导入：Agent 相关（图、历史）来自 rag_agent；
+# 数据库相关（会话列表 / 删除）已下沉到 persistence 层
+from agent_core.rag_agent import aclose_graph, aget_history, ask_stream
+from persistence import postgres as db
+
+
+async def get_answer_stream(query: str, thread_id: str | None = None):
+    """流式生成回答文本。
 
     参数:
-        query:   用户刚输入的最新一句话（不含在 history 里）
-        history: 此前的对话消息列表，OpenAI 风格，例如
-                 [{"role": "user", "content": "..."},
-                  {"role": "assistant", "content": "..."}]
+        query:     用户刚输入的最新一句话
+        thread_id: 会话编号（前端生成并透传）；缺省时自动生成 uuid4，
+                   等价于"无记忆"的单轮问答（方便 curl 调试）
 
     产出:
-        逐段 yield 回答文本（供 FastAPI 转发为 SSE / Gradio 增量显示）
+        逐段 yield 回答文本（供 FastAPI 转发为 SSE）
     """
-    # 1) 组消息：历史对话 + 最新提问
-    #    系统提示词已由 create_agent 内部处理，这里不用再拼 system。
-    # messages = list(history or []) + [{"role": "user", "content": query}]
-
-    # 2) 交给 llm_client，逐段转发
-    async for part in ask_stream(query):
+    async for part in ask_stream(query, thread_id):
         yield part
+
+
+async def list_threads() -> list[dict]:
+    """列出所有历史会话（含最近活跃时间），按最近活跃倒序（读 persistence 层）。"""
+    return await db.list_threads()
+
+
+async def get_history(thread_id: str) -> list[dict]:
+    """读取某个会话的聊天记录，转成前端友好的 [{"role", "content"}] 形式。
+
+    - 已剔除 system 提示词；role 只会是 "user" 或 "assistant"；
+    - 线程不存在时返回空列表；
+    - 某一轮若在模型报错前中断，历史里可能残留一条没有回复的 user 消息，
+      属正常现象（流式接口的 error 事件会告知前端）。
+    """
+    messages = await aget_history(thread_id)
+    result: list[dict] = []
+    for message in messages:
+        result.append(
+            {
+                "role": "user" if isinstance(message, HumanMessage) else "assistant",
+                "content": (
+                    message.content
+                    if isinstance(message.content, str)
+                    else str(message.content)
+                ),
+            }
+        )
+    return result
+
+
+async def delete_thread(thread_id: str) -> None:
+    """删除某个会话的持久化数据（checkpoints / blobs / writes 三张表）。"""
+    await db.delete_thread(thread_id)
+
+
+async def aclose() -> None:
+    """释放 Postgres 连接池（FastAPI shutdown 时调用）。"""
+    await aclose_graph()

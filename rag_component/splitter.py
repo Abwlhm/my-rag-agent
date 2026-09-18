@@ -41,12 +41,12 @@ text_splitter = RecursiveCharacterTextSplitter(
 )
 
 
-def split_txt(documents: Iterable[Document]) -> list[Document]:
+def split_docs(documents: Iterable[Document]) -> list[Document]:
     return text_splitter.split_documents(documents)
 
 
 if __name__ == "__main__":
-    text = "我们的道路将通往何处\n\n大大大大大大大大大大人人为我\n\n记忆管理功能记忆管理功能记忆管理功能"
+    text = "aaaaaaaaaa\n\nbbbbbbbbbbbbbb\n\ncccccccccccccccccc"
 
     paragraphs = text_splitter.split_text(text)
 

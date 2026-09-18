@@ -1,5 +1,6 @@
 import asyncio
 import os
+import logging
 from typing import Any, Optional, Sequence
 
 import httpx
@@ -9,6 +10,7 @@ from langchain_core.documents import BaseDocumentCompressor, Document
 from pydantic import Field
 
 load_dotenv(override=True)
+logger = logging.getLogger(__name__)
 
 
 class SiliconFlowRerank(BaseDocumentCompressor):
@@ -111,6 +113,18 @@ class SiliconFlowRerank(BaseDocumentCompressor):
 compressor = SiliconFlowRerank()
 
 
+def _print_rerank_chunks(rerank_chunks):
+    """打印 Rerank 结果（显式接收参数，不再依赖模块级全局变量）"""
+    logger.debug("================== Rerank结果 ==================")
+    for i, chunk in enumerate(rerank_chunks, start=1):
+        relevance_score = chunk.metadata["relevance_score"]
+        text = chunk.page_content
+
+        logger.debug(f"Chunk[{i}] | metadata={chunk.metadata} \n{text}\n")
+
+    logger.debug("================== Rerank结果 ==================")
+
+
 async def aget_rerank_chunks(
     retrieve_chunks: list[dict], query: str
 ) -> Sequence[Document]:
@@ -121,7 +135,11 @@ async def aget_rerank_chunks(
         )
         for chunk in retrieve_chunks
     ]
-    return await compressor.acompress_documents(documents=retrieve_docs, query=query)
+    rerank_chunks = await compressor.acompress_documents(
+        documents=retrieve_docs, query=query
+    )
+    _print_rerank_chunks(rerank_chunks)
+    return rerank_chunks
 
 
 async def main():

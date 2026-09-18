@@ -25,7 +25,7 @@ import logging
 
 from test.loader import load_txt
 from test.splitter import split_txt
-from test.embed import embedding_model
+from test.embedding import embedding_model
 from test.milvus import upsertToMilvus, retrieve
 from test.rerank import aget_rerank_chunks
 from test.create_agent import agent
@@ -43,7 +43,7 @@ def print_retrieve_chunks(retrieve_chunks: list[dict]):
         text = chunk["entity"]["text"]
         source = chunk["entity"].get("source", "unknown")
 
-        print(f"Trunk[{i}] | id={id} | score={score:.5f} | source={source} \n{text}\n")
+        print(f"Chunk[{i}] | id={id} | score={score:.5f} | source={source} \n{text}\n")
 
     print("================== 检索结果 ==================")
 
@@ -55,7 +55,7 @@ def print_rerank_chunks(rerank_chunks):
         relevance_score = chunk.metadata["relevance_score"]
         text = chunk.page_content
 
-        print(f"Trunk[{i}] | metadata={chunk.metadata} \n{text}\n")
+        print(f"Chunk[{i}] | metadata={chunk.metadata} \n{text}\n")
 
     print("================== Rerank结果 ==================")
 

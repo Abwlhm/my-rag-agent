@@ -16,24 +16,22 @@
    代价是长会话的 token 会线性增长（累计成本上升、极端情况会撞模型上下文上限），
    将来需要用窗口收缩或滚动摘要来兜底。上下文块不写进持久化历史，历史回放不会越滚越"重"。
 3. condense_node 把"它多少钱？"这类追问改写成可独立理解的问题，供路由与检索使用。
+4. 数据库基础设施（连接池 / checkpointer / 会话表增删查）已拆到 persistence/ 包，
+   本模块只保留"图"；依赖方向单向：agent_core → persistence（后者绝不反向 import）。
 """
 
 import asyncio
 import logging
-import os
 import uuid
 from typing import Any, Literal, Sequence
 
 from dotenv import load_dotenv
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.constants import TAG_NOSTREAM
 from langgraph.graph import END, START, MessagesState, StateGraph
-from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
 
-from rag_component.vector_database import retrieve_from_vector_db
+from persistence import postgres as db  # 基础设施层：连接池 / checkpointer / 会话表操作
+from rag_component.vector_db import retrieve_from_vector_db
 from rag_component.rerank import aget_rerank_chunks
 from agent_core.llm_client import llm, route_llm, condense_llm
 
@@ -231,9 +229,9 @@ async def condense_node(state: OverAllState) -> OverAllState:
         )
         # 有些模型偶尔会给结果加引号/空白，清理一下
         rewritten = str(result.content).strip().strip("\"'“”")
-    except Exception as exc:
+    except Exception as e:
         # 改写只是锦上添花：失败就用原句降级，不打断主链路
-        logger.warning("追问改写失败，降级用原句：%s", exc)
+        logger.warning("追问改写失败：%s，降级用原句：%s", e, query)
         return {"standalone_query": query}
 
     if not rewritten:
@@ -261,10 +259,10 @@ async def route_node(state: OverAllState) -> OverAllState:
                 ]
             )
             decision = result.need_retrieve
-        except Exception as exc:
+        except Exception as e:
             # 分类失败（网络异常/结构化解析失败）时保守处理：当作需要检索。
             # 多检索一次只是慢一点，漏掉知识库内容则会答错，两个代价不对等。
-            logger.warning("路由分类失败，降级为检索：%s", exc)
+            logger.warning("路由分类失败，降级为检索：%s", e)
             decision = True
 
     logger.info("路由结果 need_retrieve=%s | query=%s", decision, query)
@@ -383,7 +381,7 @@ async def llm_node(state: OverAllState) -> OverAllState:
     return {"messages": [await llm.ainvoke(final_messages)]}
 
 
-builder = StateGraph(state_schema=OverAllState, input_state_schema=InputState)
+builder = StateGraph(state_schema=OverAllState, input_schema=InputState)
 
 builder.add_node("condense_node", condense_node)
 builder.add_node("route_node", route_node)
@@ -417,69 +415,44 @@ builder.add_edge("no_info_node", END)
 builder.add_edge("direct_node", "llm_node")
 builder.add_edge("llm_node", END)
 
-# ---------------- Postgres checkpointer：连接池 + 异步懒加载单例 ----------------
-# 为什么不能写成模块级的 `async with ... as checkpointer`？
-# 1) `async with` 只能出现在 async 函数里，放模块级直接是语法错误；
-# 2) 就算能写，import 本模块时（如被 FastAPI 启动流程导入）事件循环可能还没起来，
-#    也还没到真正要用数据库的时候。所以改成"第一次要跑图时"再初始化。
+# ---------------- 图编译：checkpointer（Postgres）由 persistence 层提供 ----------------
+# 连接池、建表、会话表增删查等数据库基础设施已全部拆到 persistence/postgres.py；
+# 本模块只负责"取到 checkpointer → 编译图"，之后按 thread_id 读写记忆。
+# 依赖方向单向：agent_core → persistence（后者绝不反向 import）。
 
-_db_url = os.getenv("POSTGRESQL_DB_URL")
-
-_pool: AsyncConnectionPool | None = None
 _graph: Any = None  # builder.compile(...) 的产物；用 Any 避免再引入 CompiledStateGraph 类型名
 _init_lock = asyncio.Lock()  # Python 3.10+ 的 Lock 不再绑定创建时的事件循环，模块级安全
 
 
 async def get_graph() -> Any:
-    """首次调用时建连接池 → 建表 → 编译图；之后复用同一实例（进程内单例）。
+    """首次调用时取得（懒加载的）checkpointer → 编译图；之后复用同一实例（进程内单例）。
 
-    注意：连接池会绑定到"第一次调用时"的事件循环。一个进程里不要多次
-    asyncio.run(...) 数据库相关操作——测试脚本请把多轮问答放在同一个协程里跑完。
+    注意：连接池在 persistence 层首次调用时建立，会绑定到"当时"的事件循环。
+    一个进程里不要多次 asyncio.run(...) 数据库相关操作——测试脚本请把多轮问答
+    放在同一个协程里跑完。
     """
-    global _pool, _graph
+    global _graph
     if _graph is not None:
         return _graph
 
     async with _init_lock:
         if _graph is None:
-            if not _db_url:
-                raise RuntimeError("缺少 POSTGRESQL_DB_URL 环境变量（请检查 .env）")
-
-            pool = AsyncConnectionPool(
-                conninfo=_db_url,
-                open=False,  # 不在构造时立刻开池：显式 open，出错也好兜底
-                max_size=10,
-                kwargs={
-                    # autocommit=True 与 row_factory=dict_row 是 checkpointer 的硬性要求
-                    # （官方 README：否则 setup() 建表不落库 / 读取时报 TypeError）
-                    "autocommit": True,
-                    "row_factory": dict_row,
-                    # 官方示例配置：禁用预处理语句，规避连接复用时的兼容问题
-                    "prepare_threshold": 0,
-                },
-            )
-            await pool.open()
-            try:
-                checkpointer = AsyncPostgresSaver(pool)
-                # 幂等：首次运行自动创建 4 张表
-                # checkpoints / checkpoint_writes / checkpoint_blobs / checkpoint_migrations
-                await checkpointer.setup()
-            except Exception:
-                await pool.close()  # 初始化失败别把池悬着
-                raise
-
+            # 首次调用会完成"建池 + 幂等建表"（细节见 persistence/postgres.py）
+            checkpointer = await db.get_checkpointer()
             _graph = builder.compile(checkpointer=checkpointer)
-            _pool = pool
 
+    assert _graph is not None
     return _graph
 
 
 async def aclose_graph() -> None:
-    """释放连接池（测试脚本收尾、将来 FastAPI 的 shutdown 钩子里调用）。"""
-    global _pool, _graph
-    if _pool is not None:
-        await _pool.close()
-    _pool = None
+    """释放数据库资源并复位图单例（测试脚本收尾、FastAPI 的 shutdown 钩子里调用）。
+
+    连接池的释放委托给 persistence 层；这里同时把图单例置空，
+    保证"关闭后再次 get_graph()"会走完整的重新初始化（与拆分前语义一致）。
+    """
+    global _graph
+    await db.close()
     _graph = None
 
 
@@ -505,7 +478,7 @@ async def ask_stream(query: str, thread_id: str | None = None):
         config=config,
         stream_mode="messages",
         version="v1",
-        durability=None,
+        durability="async",
     ):
         content = chunk[0].content
         if content:
@@ -528,16 +501,13 @@ async def aget_history(thread_id: str) -> list[BaseMessage]:
 
 async def test():
     """手动验证脚本：同一 thread_id 连问两句，第二句应能说出第一句问的是什么。"""
-    thread_id = "demo-thread-001"
+    thread_id = "test-thread-0001"
     try:
-        print("[第1轮] 介绍一下马斯克")
-        async for part in ask_stream("介绍一下马斯克", thread_id):
+        print("套餐分为哪几档？")
+        async for part in ask_stream("套餐分为哪几档？", thread_id):
             print(part, end="", flush=True)
-
-        print("\n\n[第2轮] 我刚才问了什么？")
-        async for part in ask_stream("我刚才问了什么？", thread_id):
-            print(part, end="", flush=True)
-        print()
+    except Exception as e:
+        print("Error:", e)
     finally:
         # 脚本收尾关闭连接池；不关的话进程退出前池里还挂着连接
         await aclose_graph()
