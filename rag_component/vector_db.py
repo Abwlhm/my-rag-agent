@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from rag_component.loader import load_txt
+from rag_component.loader import aload_document
 from rag_component.splitter import split_docs
 from rag_component.embedding import embedding_model
 from rag_component.milvus import create_rag_db, upsertToMilvus, retrieve
@@ -27,7 +27,7 @@ def _print_retrieve_chunks(retrieve_chunks: list[dict]):
 async def upload_new_file(file_path: str):
 
     # 1) 加载文档：同步调用（保留原有同步实现，未做 to_thread 包装）
-    documents = load_txt(file_path)
+    documents = await aload_document(file_path)
 
     # 2) 切分文档：同步调用（纯 CPU 计算）
     chunks = split_docs(documents)
