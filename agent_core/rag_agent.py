@@ -16,8 +16,8 @@
    代价是长会话的 token 会线性增长（累计成本上升、极端情况会撞模型上下文上限），
    将来需要用窗口收缩或滚动摘要来兜底。上下文块不写进持久化历史，历史回放不会越滚越"重"。
 3. condense_node 把"它多少钱？"这类追问改写成可独立理解的问题，供路由与检索使用。
-4. 数据库基础设施（连接池 / checkpointer / 会话表增删查）已拆到 persistence/ 包，
-   本模块只保留"图"；依赖方向单向：agent_core → persistence（后者绝不反向 import）。
+4. 数据库基础设施（连接池 / checkpointer / 会话表增删查）已下沉到 db/ 包，
+   本模块只保留"图"；依赖方向单向：agent_core → db（后者绝不反向 import）。
 """
 
 import asyncio
@@ -30,8 +30,8 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 
-from persistence import postgres as db  # 基础设施层：连接池 / checkpointer / 会话表操作
-from rag_component.vector_db import retrieve_from_vector_db
+from db.postgres import connection  # 基础设施层：连接池 / checkpointer
+from rag_component.pipeline import retrieve_from_vector_db
 from rag_component.rerank import aget_rerank_chunks
 from agent_core.llm_client import llm, route_llm, condense_llm
 
@@ -415,10 +415,10 @@ builder.add_edge("no_info_node", END)
 builder.add_edge("direct_node", "llm_node")
 builder.add_edge("llm_node", END)
 
-# ---------------- 图编译：checkpointer（Postgres）由 persistence 层提供 ----------------
-# 连接池、建表、会话表增删查等数据库基础设施已全部拆到 persistence/postgres.py；
+# ---------------- 图编译：checkpointer（Postgres）由 db 层提供 ----------------
+# 连接池、建表、会话表增删查等数据库基础设施已全部拆到 db/postgres/connection.py；
 # 本模块只负责"取到 checkpointer → 编译图"，之后按 thread_id 读写记忆。
-# 依赖方向单向：agent_core → persistence（后者绝不反向 import）。
+# 依赖方向单向：agent_core → db（后者绝不反向 import）。
 
 _graph: Any = None  # builder.compile(...) 的产物；用 Any 避免再引入 CompiledStateGraph 类型名
 _init_lock = asyncio.Lock()  # Python 3.10+ 的 Lock 不再绑定创建时的事件循环，模块级安全
@@ -427,7 +427,7 @@ _init_lock = asyncio.Lock()  # Python 3.10+ 的 Lock 不再绑定创建时的事
 async def get_graph() -> Any:
     """首次调用时取得（懒加载的）checkpointer → 编译图；之后复用同一实例（进程内单例）。
 
-    注意：连接池在 persistence 层首次调用时建立，会绑定到"当时"的事件循环。
+    注意：连接池在 db 层首次调用时建立，会绑定到"当时"的事件循环。
     一个进程里不要多次 asyncio.run(...) 数据库相关操作——测试脚本请把多轮问答
     放在同一个协程里跑完。
     """
@@ -437,8 +437,8 @@ async def get_graph() -> Any:
 
     async with _init_lock:
         if _graph is None:
-            # 首次调用会完成"建池 + 幂等建表"（细节见 persistence/postgres.py）
-            checkpointer = await db.get_checkpointer()
+            # 首次调用会完成"建池 + 幂等建表"（细节见 db/postgres/connection.py）
+            checkpointer = await connection.get_checkpointer()
             _graph = builder.compile(checkpointer=checkpointer)
 
     assert _graph is not None
@@ -448,11 +448,11 @@ async def get_graph() -> Any:
 async def aclose_graph() -> None:
     """释放数据库资源并复位图单例（测试脚本收尾、FastAPI 的 shutdown 钩子里调用）。
 
-    连接池的释放委托给 persistence 层；这里同时把图单例置空，
+    连接池的释放委托给 db 层；这里同时把图单例置空，
     保证"关闭后再次 get_graph()"会走完整的重新初始化（与拆分前语义一致）。
     """
     global _graph
-    await db.close()
+    await connection.close()
     _graph = None
 
 
@@ -461,7 +461,7 @@ async def ask_stream(query: str, thread_id: str | None = None):
 
     thread_id 是"会话编号"：同一个 thread_id 的多次调用共享记忆（checkpointer
     按它存取历史）；缺省时生成一次性 uuid4 → 等价于无记忆的单轮问答，
-    这样旧调用方（chat_agent / 前端）不改代码也能继续用。
+    这样旧调用方（services.chat_service / 前端）不改代码也能继续用。
     """
     if not thread_id:
         thread_id = str(uuid.uuid4())

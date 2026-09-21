@@ -16,9 +16,9 @@ chat_agent.py —— 对话 Agent 的业务封装（Web 层唯一依赖的入口
 from langchain_core.messages import HumanMessage
 
 # 按职责分开导入：Agent 相关（图、历史）来自 rag_agent；
-# 数据库相关（会话列表 / 删除）已下沉到 persistence 层
+# 数据库相关（会话列表 / 删除）已下沉到 db 层（db/postgres/sessions.py）
 from agent_core.rag_agent import aclose_graph, aget_history, ask_stream
-from persistence import postgres as db
+from db.postgres import sessions
 
 
 async def get_answer_stream(query: str, thread_id: str | None = None):
@@ -37,8 +37,8 @@ async def get_answer_stream(query: str, thread_id: str | None = None):
 
 
 async def list_threads() -> list[dict]:
-    """列出所有历史会话（含最近活跃时间），按最近活跃倒序（读 persistence 层）。"""
-    return await db.list_threads()
+    """列出所有历史会话（含最近活跃时间），按最近活跃倒序（读 db 层）。"""
+    return await sessions.list_threads()
 
 
 async def get_history(thread_id: str) -> list[dict]:
@@ -67,7 +67,7 @@ async def get_history(thread_id: str) -> list[dict]:
 
 async def delete_thread(thread_id: str) -> None:
     """删除某个会话的持久化数据（checkpoints / blobs / writes 三张表）。"""
-    await db.delete_thread(thread_id)
+    await sessions.delete_thread(thread_id)
 
 
 async def aclose() -> None:

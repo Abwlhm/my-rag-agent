@@ -11,5 +11,6 @@ psycopg_pool
 pydantic
 pymilvus
 python-dotenv
+python-multipart
 rich
 uvicorn
