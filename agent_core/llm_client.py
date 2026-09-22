@@ -34,8 +34,7 @@ class RouteDecision(BaseModel):
 
 
 # route_llm：结构化输出约束成 RouteDecision；TAG_NOSTREAM 防止分类 token 混进回答流。
-# thinking 必须用官方参数名 {"type":"disabled"}（enable_thinking 会被静默忽略），
-# 且只对本次调用生效（依赖 configurable_fields=("extra_body",) 声明）。
+# TODO: 使用Jev
 route_llm = llm.with_structured_output(RouteDecision).with_config(
     {
         "tags": [TAG_NOSTREAM],

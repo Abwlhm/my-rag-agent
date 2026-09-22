@@ -30,6 +30,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -60,13 +61,20 @@ app = FastAPI(
 
 
 class ChatRequest(BaseModel):
-    """一次问答请求：最新问题 + 会话编号（历史由服务端按 thread_id 维护）。"""
+    """一次问答请求：最新问题 + 会话编号（历史由服务端按 thread_id 维护）+ 检索策略。"""
     query: str = Field(description="用户最新的输入内容")
     thread_id: str | None = Field(
         default=None,
         description=(
             "会话编号；不传时后端自动生成 uuid4，"
             "等价于无记忆的单轮问答（方便 curl 调试）"
+        ),
+    )
+    mode: Literal["auto", "retrieve", "direct"] = Field(
+        default="auto",
+        description=(
+            "检索策略：auto=自动路由（默认），"
+            "retrieve=强制查询数据库，direct=强制不查询数据库"
         ),
     )
 
@@ -77,7 +85,9 @@ async def chat_stream(req: ChatRequest):
 
     async def event_generator():
         try:
-            async for text in chat_service.get_answer_stream(req.query, req.thread_id):
+            async for text in chat_service.get_answer_stream(
+                req.query, req.thread_id, req.mode
+            ):
                 # 包成 JSON 事件，ensure_ascii=False 保证中文不转义
                 event = {"type": "content", "text": text}
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

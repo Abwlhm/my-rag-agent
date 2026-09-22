@@ -10,9 +10,14 @@ from agent_core.rag_agent import aclose_graph, aget_history, ask_stream
 from db.postgres import sessions
 
 
-async def get_answer_stream(query: str, thread_id: str | None = None):
-    """流式生成回答文本；thread_id 缺省时自动生成 uuid4（无记忆单轮问答）。"""
-    async for part in ask_stream(query, thread_id):
+async def get_answer_stream(
+    query: str, thread_id: str | None = None, mode: str = "auto"
+):
+    """流式生成回答文本；thread_id 缺省时自动生成 uuid4（无记忆单轮问答）。
+
+    mode："auto"=自动路由（默认）/"retrieve"=强制查询数据库/"direct"=强制不查询数据库。
+    """
+    async for part in ask_stream(query, thread_id, mode):
         yield part
 
 

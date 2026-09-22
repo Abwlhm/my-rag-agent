@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 class OverAllState(MessagesState):
     user_query: str          # 用户本轮输入的原始问题
     standalone_query: str    # condense 改写后的独立问题（路由/检索用它）
+    mode: str                # 本轮检索策略："auto" | "retrieve" | "direct"
     need_retrieve: bool      # 路由判定结果：True=去检索，False=直接回答
     retrieve_chunks: list[dict]
     rerank_chunks: Sequence[Document]
@@ -41,6 +42,7 @@ class OverAllState(MessagesState):
 
 class InputState(MessagesState):
     user_query: str
+    mode: str                # 必须也声明在 InputState，否则入口处会被 map_input 过滤掉
 
 
 # 统一 system 提示词：首轮注入一次后常驻历史；靠用户消息里有无"上下文："块区分行为
@@ -152,13 +154,20 @@ def _merge_same_role(messages: list[BaseMessage]) -> list[BaseMessage]:
 async def condense_node(state: OverAllState) -> OverAllState:
     """追问改写（Query Rewriting）：把"那它多少钱？"改写成可独立理解的问题，供路由/检索用。
 
-    跳过条件（省一次 LLM 调用）：会话无历史（首轮）或问题本身是寒暄。
+    跳过条件（省一次 LLM 调用）：会话无历史（首轮）、问题本身是寒暄、或本轮 mode=direct（强制不检索）。
     """
     query = state["user_query"]
 
     # 判断"有没有历史"必须排除 system：它从第一轮起就常驻在 messages 里
     has_history = any(not isinstance(m, SystemMessage) for m in state["messages"])
-    if not has_history or _quick_route(query) is False:
+
+    # direct 模式本轮必然不检索，改写独立问题没有意义 → 提前短路省一次 LLM 调用
+    # （retrieve 模式刻意保留改写：强制检索的用户也可能发"那它多少钱？"这类追问）
+    if (
+        not has_history
+        or state.get("mode", "auto") == "direct"
+        or _quick_route(query) is False
+    ):
         return {"standalone_query": query}
 
     # 拼一页文字版对话记录（只取最近几轮：改写只需消解指代，历史越长噪声越大）
@@ -194,24 +203,34 @@ async def route_node(state: OverAllState) -> OverAllState:
     """入口节点：判断本次提问是否需要检索（Adaptive RAG 的路由环节）"""
     query = state["standalone_query"]  # condense_node 保证一定存在
 
-    # 1) 先走规则，能确定就不花 LLM 的钱和时间
-    decision = _quick_route(query)
+    # 0) 用户强制指定检索策略时直接采纳（跳过规则与 LLM 分类）
+    #    .get 兜底：旧线程的 checkpoint 里可能没有 mode 字段
+    mode = state.get("mode", "auto")
+    if mode == "retrieve":
+        decision = True  # 强制查询数据库
+    elif mode == "direct":
+        decision = False  # 强制不查询数据库
+    else:
+        # 1) 先走规则，能确定就不花 LLM 的钱和时间
+        decision = _quick_route(query)
 
-    # 2) 规则说不准 → LLM 二分类；分类失败保守降级为检索（漏知识库比多检索一次代价大）
-    if decision is None:
-        try:
-            result = await route_llm.ainvoke(
-                [
-                    {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
-                    {"role": "user", "content": query},
-                ]
-            )
-            decision = result.need_retrieve
-        except Exception as e:
-            logger.warning("路由分类失败，降级为检索：%s", e)
-            decision = True
+        # 2) 规则说不准 → LLM 二分类；分类失败保守降级为检索（漏知识库比多检索一次代价大）
+        if decision is None:
+            try:
+                result = await route_llm.ainvoke(
+                    [
+                        {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
+                        {"role": "user", "content": query},
+                    ]
+                )
+                decision = result.need_retrieve
+            except Exception as e:
+                logger.warning("路由分类失败，降级为检索：%s", e)
+                decision = True
 
-    logger.info("路由结果 need_retrieve=%s | query=%s", decision, query)
+    logger.info(
+        "路由结果 need_retrieve=%s | mode=%s | query=%s", decision, mode, query
+    )
 
     # 用户原句统一在这里写进历史（route_node 必然执行，分支节点不会漏写）。
     # 用 dict 而非 HumanMessage 实例：stream_mode="messages" 只推 BaseMessage 实例，
@@ -373,10 +392,11 @@ async def aclose_graph() -> None:
     _graph = None
 
 
-async def ask_stream(query: str, thread_id: str | None = None):
+async def ask_stream(query: str, thread_id: str | None = None, mode: str = "auto"):
     """把一轮问题喂给图，流式产出回答文本。
 
     同一 thread_id 共享记忆（checkpointer 按它存取历史）；缺省生成一次性 uuid4（无记忆单轮）。
+    mode："auto"=自动路由（默认）/"retrieve"=强制查询数据库/"direct"=强制不查询数据库。
     """
     if not thread_id:
         thread_id = str(uuid.uuid4())
@@ -387,6 +407,7 @@ async def ask_stream(query: str, thread_id: str | None = None):
     async for chunk in graph.astream(
         input={
             "user_query": query,
+            "mode": mode,  # 检索策略透传给 route_node
             # 占位空列表：初始化 messages 通道（首轮 route_node 要读它）
             "messages": [],
         },
