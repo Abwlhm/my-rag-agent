@@ -33,19 +33,9 @@ class RouteDecision(BaseModel):
     )
 
 
-# 路由专用模型，做了三件事：
-# 1) with_structured_output：把模型输出约束成 RouteDecision，
-#    省去自己解析自由文本（模型必须回一个符合 schema 的结构化结果）。
-# 2) configurable.extra_body 里关掉思考模式（thinking=disabled）：
-#    deepseek-flash 默认开启思考，而思考模式不支持 function calling 所需的
-#    tool_choice，会直接报 400「Thinking mode does not support this tool_choice」。
-#    注意参数名必须是官方的 thinking={"type":"disabled"}；
-#    百炼风格的 enable_thinking 会被官方 API 静默忽略，等于没关。
-#    这样只影响路由这一次调用，主回答用的 llm 行为不变。
-#    （依赖 llm_client.py 中 configurable_fields=("extra_body",)，否则覆盖不生效。）
-# 3) tags=[TAG_NOSTREAM]：给这次调用打上"不推流"标签。
-#    stream_mode="messages" 会把节点内所有 chat model 的 token 都推给用户，
-#    带上该标签后 langgraph 不会登记这次调用，分类过程就不会混进最终答案里。
+# route_llm：结构化输出约束成 RouteDecision；TAG_NOSTREAM 防止分类 token 混进回答流。
+# thinking 必须用官方参数名 {"type":"disabled"}（enable_thinking 会被静默忽略），
+# 且只对本次调用生效（依赖 configurable_fields=("extra_body",) 声明）。
 route_llm = llm.with_structured_output(RouteDecision).with_config(
     {
         "tags": [TAG_NOSTREAM],
@@ -53,10 +43,7 @@ route_llm = llm.with_structured_output(RouteDecision).with_config(
     }
 )
 
-# 改写属于"幕后调用"，绝不能把它的输出推给用户：
-# 1) tags=[TAG_NOSTREAM]：langgraph 不登记这次调用 → 不会混进回答的 token 流；
-# 2) thinking=disabled：只关这一次调用的思考模式（省钱、提速；依赖 llm_client
-#    里 configurable_fields=("extra_body",) 的声明，否则覆盖会被静默忽略）。
+# condense_llm：幕后改写调用，同样 TAG_NOSTREAM 不推流 + 关思考（省钱提速）
 condense_llm = llm.with_config(
     {
         "tags": [TAG_NOSTREAM],

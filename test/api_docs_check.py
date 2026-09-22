@@ -1,16 +1,7 @@
-r"""api_docs_check.py —— 文档接口端到端测试（需要后端已经在 127.0.0.1:8000 跑着）
+r"""api_docs_check.py —— 文档接口端到端测试（需要后端已在 127.0.0.1:8000 跑着）。
 
-覆盖四个接口：
-    POST   /api/documents/upload      multipart 上传 + SSE 进度流（逐条打印）
-    GET    /api/documents             文档列表
-    GET    /api/documents/categories  分类候选
-    DELETE /api/documents/{doc_id}    删除文档
-
-用 txt 而不是 PDF：txt 走本地 loader，几毫秒解析完，不必等 MinerU 在线解析。
-
-运行步骤：
-    1) 起后端：& "D:\Python\Python314\python.exe" -m backend_api.main
-    2) 跑脚本：& "D:\Python\Python314\python.exe" -m test.api_docs_check
+覆盖 upload（multipart+SSE）/ 列表 / 分类 / 删除；用 txt 走本地 loader，避开 MinerU 在线解析。
+运行：先起后端（python -m backend_api.main），再 python -m test.api_docs_check。
 """
 
 import asyncio
@@ -43,14 +34,13 @@ async def main() -> None:
     target_dir = Path("assets") / TEST_CATEGORY
 
     async with httpx.AsyncClient(timeout=120.0) as client:
-        # 0) 后端活着吗
+        # 后端连通性检查
         try:
             await client.get(f"{BASE_URL}/api/sessions")
         except httpx.ConnectError as exc:
             print(f"连不上后端（{BASE_URL}）：请先启动 backend_api.main")
             raise SystemExit(1) from exc
 
-        # ----------------------------------------------------------------
         print("\n== 1) 前置校验：不支持的扩展名应返回 400 ==")
         resp = await client.post(
             f"{BASE_URL}/api/documents/upload",
@@ -60,7 +50,6 @@ async def main() -> None:
         _check(resp.status_code == 400, f"HTTP {resp.status_code}")
         print(f"      detail = {resp.json().get('detail')}")
 
-        # ----------------------------------------------------------------
         print("\n== 2) 上传入库（multipart + SSE 进度流）==")
         doc: dict | None = None
         async with client.stream(
@@ -91,7 +80,6 @@ async def main() -> None:
         _check(doc["status"] == "ready", f"台账状态：{doc['status']}")
         _check(doc["chunk_count"] > 0, f"分块数：{doc['chunk_count']}")
 
-        # ----------------------------------------------------------------
         print("\n== 3) 文档列表 ==")
         resp = await client.get(f"{BASE_URL}/api/documents")
         _check(resp.status_code == 200, f"HTTP {resp.status_code}")
@@ -106,7 +94,6 @@ async def main() -> None:
         categories = resp.json()["categories"]
         _check(TEST_CATEGORY in categories, f"包含 {TEST_CATEGORY}：{categories}")
 
-        # ----------------------------------------------------------------
         print("\n== 5) 删除文档 ==")
         resp = await client.delete(f"{BASE_URL}/api/documents/{doc['id']}")
         _check(resp.status_code == 200, f"HTTP {resp.status_code}")
@@ -117,11 +104,10 @@ async def main() -> None:
         left = [item for item in resp.json()["documents"] if item["id"] == doc["id"]]
         _check(len(left) == 0, "列表里已经没有这篇文档")
 
-        # 幂等：再删一次依然 200 且 deleted_chunks = 0
+        # 重复删除依然 200 且 deleted_chunks = 0（幂等）
         resp = await client.delete(f"{BASE_URL}/api/documents/{doc['id']}")
         _check(resp.status_code == 200 and resp.json()["deleted_chunks"] == 0, "重复删除幂等")
 
-        # ----------------------------------------------------------------
     print("\n== 6) 清理测试目录 ==")
     if target_dir.exists():
         shutil.rmtree(target_dir)

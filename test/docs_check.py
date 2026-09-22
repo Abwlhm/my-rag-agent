@@ -1,20 +1,11 @@
-r"""docs_check.py —— 文档入库链路冒烟测试（不依赖 MinerU，只用一个本地 txt）
+r"""docs_check.py —— 文档入库链路冒烟测试（不依赖 MinerU，只用本地 txt）。
 
-覆盖范围：
-    1. plan_upload 的校验与落盘路径（分类目录 / 空分类 / 非法扩展名 / 非法分类名）
-    2. save_upload 的体积限流（临时把上限调小来验证，不真写 50MB）与空文件拒绝
-    3. ingest 全流程：台账登记 → 删旧 chunk → 解析入库 → 正式文件落盘 → 台账 ready
-    4. 覆盖上传：同分类同名再次上传，chunk 数不累加、台账只有一行
-    5. 删除文档：Milvus chunk 清零 + 台账行消失 + 幂等 + 原始文件保留
-    6. 失败路径：临时文件不存在 → 台账标记 failed（而不是留下"半成品"文档）
-    7. 清理测试产生的文件与目录
-
-运行（cwd 必须是工作区根目录，assets 是相对路径）：
+覆盖：plan_upload 校验、save_upload 限流、ingest 全流程、覆盖上传、删除、失败路径、清理。
+运行（cwd 必须是工作区根目录）：
     & "D:\Python\Python314\python.exe" -m test.docs_check
 
-前置条件：Milvus(19530) 与 PostgreSQL(5432) 都在运行；
-Windows 上 psycopg 异步必须用 SelectorEventLoop（与 test/persistence_check.py 同理），
-并且所有异步操作要在同一个 asyncio.run 里跑完（连接池绑定事件循环）。
+前置条件：Milvus(19530) 与 PostgreSQL(5432) 在运行；Windows 上 psycopg 异步必须用
+SelectorEventLoop，且所有异步操作要在同一个 asyncio.run 里跑完（连接池绑定事件循环）。
 """
 
 import asyncio
@@ -28,7 +19,7 @@ from db.postgres import connection
 from db.postgres import documents as doc_table
 from services import document_service
 
-# 测试专用分类目录（跑完会整个删掉），以及测试文件名
+# 测试专用分类目录与文件名（跑完会整个删掉）
 TEST_CATEGORY = "docs_check"
 TEST_FILE_NAME = "docs_check_demo.txt"
 
@@ -47,7 +38,7 @@ DEMO_TEXT = """RAG（检索增强生成）是把外部知识库接进大模型�
 
 
 def _check(condition: bool, message: str) -> None:
-    """迷你断言：成功打印 [OK]，失败直接抛错中断（用例之间不再往下跑）。"""
+    """迷你断言：成功打印 [OK]，失败直接抛错中断。"""
     if condition:
         print(f"  [OK] {message}")
     else:
@@ -55,7 +46,7 @@ def _check(condition: bool, message: str) -> None:
 
 
 async def _fake_upload(data: bytes) -> AsyncIterator[bytes]:
-    """模拟浏览器上传：把一段字节按 4KB 分块吐出来（与真实的上传流形态一致）。"""
+    """模拟浏览器上传：把字节按 4KB 分块吐出。"""
     for start in range(0, len(data), 4096):
         yield data[start : start + 4096]
 
@@ -83,13 +74,11 @@ async def main() -> None:
         level=logging.INFO, format="%(levelname)s:%(name)s:%(lineno)d:%(message)s"
     )
 
-    # 0) 准备后端资源（建库 / 建集合 / 建台账表，全部幂等）
-    await document_service.ensure_backend()
+    await document_service.ensure_backend()  # 建库/建集合/建台账表（幂等）
 
     target_dir = Path("assets") / TEST_CATEGORY
     source = (target_dir / TEST_FILE_NAME).as_posix()
 
-    # ------------------------------------------------------------------
     print("\n== 1) plan_upload：校验与落盘路径 ==")
     plan = document_service.plan_upload(file_name=TEST_FILE_NAME, category=TEST_CATEGORY)
     _check(plan.source == "assets/docs_check/docs_check_demo.txt", f"分类目录路径：{plan.source}")
@@ -116,10 +105,9 @@ async def main() -> None:
         else:
             _check(False, f"{hint} → 竟然通过了校验")
 
-    # ------------------------------------------------------------------
     print("\n== 2) save_upload：体积限流与空文件 ==")
     original_limit = document_service.MAX_UPLOAD_BYTES
-    # 临时把上限调到 1KB 来验证逻辑，避免真的写 50MB 数据到磁盘
+    # 临时把上限调到 1KB 验证逻辑，避免真写 50MB
     document_service.MAX_UPLOAD_BYTES = 1024
     try:
         big_plan = document_service.plan_upload(file_name="big.txt", category=TEST_CATEGORY)
@@ -140,7 +128,6 @@ async def main() -> None:
     else:
         _check(False, "空文件竟然写盘成功")
 
-    # ------------------------------------------------------------------
     print("\n== 3) 首次入库 ==")
     first = await _upload_once(DEMO_TEXT)
     first_doc = first["document"]
@@ -154,7 +141,7 @@ async def main() -> None:
     _check((target_dir / TEST_FILE_NAME).is_file(), "正式文件已落到 assets/docs_check/")
     _check(not list(target_dir.glob(".*")), "目录里没有残留的临时文件")
 
-    # 直连 Milvus 看一眼 chunk 内容：主键前缀、metadata 里的文档级信息
+    # 直连 Milvus 看一眼 chunk 内容（主键前缀、metadata）
     rows = await milvus.get_client().query(
         collection_name=milvus.collection_name,
         filter=f'source == "{source}"',
@@ -170,7 +157,6 @@ async def main() -> None:
             f"chunk metadata 带上了文档信息：{meta}",
         )
 
-    # ------------------------------------------------------------------
     print("\n== 4) 覆盖上传（同分类 + 同名） ==")
     second = await _upload_once(DEMO_TEXT + "\n\n（第二版）这里再多加一段话，用来看覆盖上传的效果。\n")
     _check(second["document"]["id"] == first_doc["id"], "覆盖上传复用同一个文档编号")
@@ -188,7 +174,6 @@ async def main() -> None:
         f"分类候选里能看到 {TEST_CATEGORY}",
     )
 
-    # ------------------------------------------------------------------
     print("\n== 5) 失败路径：临时文件不存在 ==")
     fail_plan = document_service.plan_upload(file_name="broken.txt", category=TEST_CATEGORY)
     try:
@@ -207,7 +192,6 @@ async def main() -> None:
     if failed_row:
         await doc_table.delete_document(failed_row["id"])  # 清掉这个用例留下的行
 
-    # ------------------------------------------------------------------
     print("\n== 6) 删除文档 ==")
     result = await document_service.delete_document(first_doc["id"])
     _check(
@@ -225,15 +209,12 @@ async def main() -> None:
         "磁盘上的原始文件刻意保留（删除只清向量库与台账）",
     )
 
-    # ------------------------------------------------------------------
     print("\n== 7) 清理测试目录 ==")
     if target_dir.exists():
         shutil.rmtree(target_dir)
     _check(not target_dir.exists(), f"已删除 {target_dir}")
 
-    # 收尾：两个连接资源都要显式关闭。
-    # Postgres 连接池不关的话，进程退出时池的后台补连任务会一直重试，
-    # 报 "error connecting in 'pool-1'" 并拖住脚本迟迟不退出。
+    # 两个连接资源都要显式关闭：不关 Postgres 池的话，退出时后台补连任务会拖住进程
     await milvus.aclose()
     await connection.close()
 
@@ -241,5 +222,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    # loop_factory：Windows 上 psycopg 的异步实现与默认 ProactorEventLoop 不兼容
+    # Windows 上 psycopg 异步与默认 ProactorEventLoop 不兼容
     asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)

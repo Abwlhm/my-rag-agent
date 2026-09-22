@@ -1,29 +1,8 @@
-"""documents.py —— 文档台账（PostgreSQL）：记录"哪些文档入了库、分了多少块、状态如何"
+"""documents.py —— 文档台账（PostgreSQL）：哪些文档入了库、分了多少块、状态如何。
 
-为什么需要这张表（而不是只靠 Milvus）：
-    Milvus 里只有 chunk 级数据，虽然每个 chunk 都带 source 字段，但向量库里没有
-    "文档"这个概念——想列出文档要么扫全表去重（chunk 多时很慢、还受 query 的
-    16384 行上限约束），要么拿不到"上传中 / 上传失败"这类状态。
-    所以另立一张台账表，作为 Web 端"文档列表"的唯一数据来源：
-
-        documents 表  ←— source（相对路径，posix 风格）—→  Milvus 集合里的 chunk
-
-职责边界（与 connection.py 保持一致）：
-    - 只做"文档元数据的增删改查"，不碰 Milvus、不碰 LLM、不碰文件系统；
-    - 只依赖 psycopg 与 connection.py，**绝不 import 上层的
-      services / agent_core / rag_component**，
-      保证依赖方向单向：backend_api → {agent_core, services} → db → PostgreSQL。
-
-对外接口（全部 async）：
-    ensure_table()      幂等建表（首次调用时执行，Web 端与测试脚本都会调用）
-    register_upload()   登记一次上传（同 source 则复用原行，状态重置为 parsing）
-    mark_ready()        标记入库成功并写入 chunk 数
-    mark_failed()       标记入库失败并记录原因
-    list_documents()    列出全部文档（按最近更新倒序）
-    get_document()      按 id 取单条（不存在返回 None）
-    find_by_source()    按 source 取单条（不存在返回 None）
-    delete_document()   按 id 删除台账行（幂等）
-    list_categories()   已有分类去重列表（给前端 datalist 当候选）
+Milvus 只有 chunk 级数据、没有"文档"概念与上传状态，故另立台账表作为
+Web 端"文档列表"的唯一数据来源，通过 source（相对路径）与 Milvus chunk 关联。
+只做文档元数据增删改查，不碰 Milvus / LLM / 文件系统。
 """
 
 import asyncio
@@ -31,22 +10,13 @@ import asyncio
 from db.postgres.connection import ensure_pool
 
 # 入库状态：解析中 / 已入库 / 失败
-# 说明：这里只是用来避免拼错字符串的常量，表里存的就是这几段文本
 STATUS_PARSING = "parsing"
 STATUS_READY = "ready"
 STATUS_FAILED = "failed"
 
-# 建表语句：字段含义逐条写清楚，方便后续排错
-#   id          文档编号（uuid4 hex）。同时是 Milvus 里 chunk 主键的前缀（f"{id}_{序号}"）
-#   file_name   用户看到的文件名（可被前端改名，与磁盘上的文件名不一定相同）
-#   category    分类（允许空串，表示未分类）
-#   source      Milvus chunk 里的 source 字段值 = 磁盘相对路径，posix 风格，如 assets/math/a.pdf
-#   唯一约束放在 source 上：一次上传的"覆盖判定"就是"同分类 + 同名 = 同一个 source"
-#   stored_path 磁盘上的实际路径（与 source 相同或为其绝对形式；保留是为了以后能重建索引）
-#   file_size   原始文件字节数
-#   chunk_count 切分出的 chunk 数（失败时为 0）
-#   status      parsing / ready / failed
-#   error       失败原因（status=failed 时有意义，其它情况为 NULL）
+# 建表语句。关键约定：
+#   id     文档编号，同时是 Milvus chunk 主键的前缀（f"{id}_{序号}"）
+#   source Milvus chunk 的 source 字段值 = 磁盘相对路径；唯一约束即"同分类+同名=覆盖上传"
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS documents (
     id           TEXT PRIMARY KEY,
@@ -63,15 +33,13 @@ CREATE TABLE IF NOT EXISTS documents (
 )
 """
 
-# 列表默认按 updated_at 倒序，给它建个索引（数据量小其实用不上，属于习惯性防御）
 CREATE_INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS documents_updated_at_idx ON documents (updated_at DESC)
 """
 
-# 懒加载标记：建表是幂等 DDL，但没必要每次请求都发一次
+# 懒加载标记：建表是幂等 DDL，没必要每次请求都发一次
 _table_ready = False
-# Python 3.10+ 的 Lock 不再绑定创建时的事件循环，模块级安全（与 postgres.py 同理）
-_table_lock = asyncio.Lock()
+_table_lock = asyncio.Lock()  # Python 3.10+ 的 Lock 不绑定事件循环，模块级安全
 
 
 async def ensure_table() -> None:
@@ -99,14 +67,7 @@ async def register_upload(
     stored_path: str,
     file_size: int,
 ) -> str:
-    """登记一次上传，并把该文档的状态重置为"解析中"。
-
-    "覆盖"语义就在这里落地：source 有唯一约束，冲突时走 UPDATE 而不是插新行——
-    - 复用原来的 id（Milvus 里旧 chunk 已由调用方按 source 删除，不影响）；
-    - chunk_count 归零、error 清空、状态回到 parsing。
-
-    返回：实际生效的文档编号（新上传是传入的 doc_id，覆盖场景是库里原有的 id）。
-    """
+    """登记一次上传（同 source 走 UPDATE=覆盖上传，复用原 id），返回实际生效的文档编号。"""
     await ensure_table()
 
     sql = """
@@ -241,10 +202,7 @@ async def list_categories() -> list[str]:
 
 
 async def clear_documents() -> int:
-    """清空整张台账表，返回删除的行数（配合重建 Milvus 集合时使用）。
-
-    只给重置脚本 / 测试用；日常删除请走 delete_document（要同步清 Milvus chunk）。
-    """
+    """清空整张台账表，返回删除行数（只给重置脚本/测试用；日常删除走 delete_document）。"""
     await ensure_table()
     sql = "DELETE FROM documents"
     pool = await ensure_pool()

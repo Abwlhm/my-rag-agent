@@ -14,12 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class SiliconFlowRerank(BaseDocumentCompressor):
-    """基于 SiliconFlow 原生 /v1/rerank 接口的重排器
-
-    说明：SiliconFlow 只提供 /v1/rerank（OpenAI/Jina 风格），
-    而 langchain_cohere 的 CohereRerank 走的是 Cohere 协议的 /v2/rerank，
-    在 SiliconFlow 上必然 404，因此这里自己封装。
-    """
+    """SiliconFlow 原生 /v1/rerank 重排器（其协议与 Cohere 不兼容，故自行封装）。"""
 
     # 以下字段通过 .env / 环境变量读取，也可在构造时显式传入
     base_url: str = Field(default_factory=lambda: os.getenv("SiliconFlow_BASE_URL", ""))
@@ -30,11 +25,11 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         default_factory=lambda: os.getenv("SiliconFlow_Reranker_MODEL")
     )
     top_n: int = Field(
-        default_factory=lambda: int(os.getenv("TOP_N_RERANK", 3))
-    )  # 重排后返回前 top_n 个（0 或负数表示全部返回）
+        default_factory=lambda: int(os.getenv("TOP_N_RERANK", 5))
+    )  # 返回前 top_n 个（0 或负数=全部）
     score_threshold: float = Field(
         default_factory=lambda: float(os.getenv("SCORE_THRESHOLD_RERANK", "0.1"))
-    )  # relevance_score 低于该阈值的文档会被过滤（设为 0 或负数即等价于不过滤）
+    )  # 低于该分值的文档被过滤（0 或负数=不过滤）
     timeout: float = 60.0  # 单次请求超时（秒）
 
     def compress_documents(
@@ -43,16 +38,7 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         query: str,
         callbacks: Optional[Callbacks] = None,
     ) -> Sequence[Document]:
-        """同步入口占位：本重排器只实现异步版本。
-
-        必须保留此方法——基类 BaseDocumentCompressor 把它声明为抽象方法
-        （BaseDocumentCompressor.__abstractmethods__ == {'compress_documents'}），
-        删掉该定义会让 SiliconFlowRerank 变成抽象类、无法实例化。
-
-        这里刻意不提供同步实现，让调用立即抛出明确错误，
-        避免「以为在用同步版」、实际却悄悄跑线程的隐式行为。
-        正确用法：await compressor.acompress_documents(documents=..., query=...)
-        """
+        """同步入口占位（基类抽象方法必须实现，否则无法实例化）；本重排器只提供异步版。"""
         raise NotImplementedError(
             "SiliconFlowRerank 只提供异步重排，请改用 "
             "await compressor.acompress_documents(documents=..., query=...)"
@@ -64,21 +50,10 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         query: str,
         callbacks: Optional[Callbacks] = None,
     ) -> Sequence[Document]:
-        """异步版：对检索到的文档按与 query 的相关性重排。
-
-        这里重写了 LangChain 基类 BaseDocumentCompressor 的同名方法。
-        基类的默认实现是 run_in_executor(同步版)——只是换个线程执行；
-        本实现改用 httpx.AsyncClient 发真正的异步 HTTP 请求，
-        await 等待网络响应期间事件循环可以继续调度其它协程。
-
-        逻辑与最初同步版的 compress_documents 完全一致：返回前 top_n 个中
-        relevance_score 不低于 score_threshold 的文档。
-        """
-        if not documents:  # 空列表直接返回，避免无意义的网络请求
+        """异步版：按与 query 的相关性重排，返回前 top_n 个中分值达标（≥ score_threshold）的文档。"""
+        if not documents:
             return []
 
-        # 1) 调用 SiliconFlow 重排接口：POST {base_url}/rerank
-        #    用 async with 管理连接生命周期，退出时自动关闭连接池
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url.rstrip('/')}/rerank",
@@ -90,11 +65,10 @@ class SiliconFlowRerank(BaseDocumentCompressor):
                     "top_n": self.top_n,
                 },
             )
-        response.raise_for_status()  # 非 2xx 直接抛错，便于定位问题
+        response.raise_for_status()
         results: Any = response.json()["results"]  # [{index, relevance_score}, ...]
 
-        # 2) 按返回顺序构造新的 Document，并把打分写进 metadata；
-        #    同时过滤掉低于 score_threshold 的低相关文档
+        # 按返回顺序构造新 Document，打分写进 metadata，并过滤低相关文档
         reranked_docs = []
         for item in results:
             score = item["relevance_score"]
