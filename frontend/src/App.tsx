@@ -7,7 +7,7 @@
  *   - 文档列表（docs）：查看 / 删除已入库文档。
  *
  * 问答视图的流程：
- *   1) 打开页面：拉取所有历史会话（GET /api/sessions）显示在左侧；
+ *   1) 打开页面：先 GET /healthz 探 PostgreSQL + Milvus，PG 正常才拉取历史会话；
  *   2) "开启新对话"：前端生成新的 thread_id（crypto.randomUUID），清空消息区；
  *   3) 发送消息：先追加"用户消息 + 空的助手占位"，再用 SSE 流式填充助手内容；
  *      结束后刷新会话列表（新会话首次出现、更新时间与排序刷新）；
@@ -21,12 +21,13 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 
-import { deleteSession, fetchMessages, listSessions, streamChat } from './api'
+import { deleteSession, fetchHealth, fetchMessages, listSessions, streamChat } from './api'
 import ChatView from './components/ChatView'
 import DocumentListView from './components/DocumentListView'
+import HealthBanner from './components/HealthBanner'
 import Sidebar from './components/Sidebar'
 import UploadView from './components/UploadView'
-import type { ChatMessage, ChatMode, SessionInfo, Theme, ViewKey } from './types'
+import type { ChatMessage, ChatMode, HealthReport, SessionInfo, Theme, ViewKey } from './types'
 
 export default function App() {
   /** 当前视图（侧栏导航切换） */
@@ -41,6 +42,10 @@ export default function App() {
   const [mode, setMode] = useState<ChatMode>('auto')
   /** 文档列表的刷新信号：上传成功 / 删除文档后 +1 */
   const [docsRefreshKey, setDocsRefreshKey] = useState(0)
+  /** 后端依赖健康报告（POSTGRESQL / Milvus 探活结果） */
+  const [health, setHealth] = useState<HealthReport | null>(null)
+  const [healthError, setHealthError] = useState('')
+  const [probing, setProbing] = useState(true)
 
   // 主题：默认浅色；用户的切换选择持久化到 localStorage。
   // （index.html 里有一段内联脚本会在首屏渲染前应用已保存的主题，避免闪屏。）
@@ -63,7 +68,7 @@ export default function App() {
     setView(next)
   }
 
-  /** 刷新侧栏会话列表（挂载时、每轮回答结束后调用） */
+  /** 刷新侧栏会话列表（健康检查通过后、每轮回答结束后调用） */
   const refreshSessions = useCallback(async () => {
     try {
       setSessions(await listSessions())
@@ -72,9 +77,40 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => {
-    void refreshSessions()
+  /** 探活：PostgreSQL 正常才拉列表；依赖异常时保留报告给顶部横幅展示 */
+  const probeHealth = useCallback(async (silent = false) => {
+    if (!silent) setProbing(true)
+    try {
+      const report = await fetchHealth()
+      setHealth(report)
+      setHealthError('')
+      if (report.checks.postgres?.ok) {
+        void refreshSessions()
+        setDocsRefreshKey((key) => key + 1)
+      }
+    } catch (err) {
+      setHealth(null)
+      setHealthError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProbing(false)
+    }
   }, [refreshSessions])
+
+  useEffect(() => {
+    void probeHealth()
+  }, [probeHealth])
+
+  const postgresOk = health?.checks.postgres?.ok === true
+  const blocking = !postgresOk
+
+  // PostgreSQL 不可用时每 10 秒静默重探，恢复后自动放行，无需手动刷新页面
+  useEffect(() => {
+    if (!blocking) return
+    const timer = window.setInterval(() => {
+      void probeHealth(true)
+    }, 10000)
+    return () => window.clearInterval(timer)
+  }, [blocking, probeHealth])
 
   /** "开启新对话"：生成一个尚未落库的 thread_id，界面回到空白态 */
   const handleNewChat = () => {
@@ -172,33 +208,56 @@ export default function App() {
         onDelete={handleDeleteSession}
       />
 
-      {/* 主内容区：三个视图互斥显示（不卸载聊天状态，切回来还在） */}
-      {view === 'chat' && (
-        <ChatView
-          messages={messages}
-          streaming={streaming}
-          loadingHistory={loadingHistory}
-          mode={mode}
-          onModeChange={setMode}
-          onSend={handleSend}
+      <div className="main-area">
+        <HealthBanner
+          health={health}
+          error={healthError}
+          probing={probing}
+          onRetry={() => void probeHealth()}
         />
-      )}
 
-      {view === 'upload' && (
-        <UploadView
-          // 入库成功：让文档列表下次进入时重新拉取
-          onUploaded={() => setDocsRefreshKey((key) => key + 1)}
-          onGoDocs={() => setView('docs')}
-        />
-      )}
+        {blocking ? (
+          <div className="health-blocked">
+            <div className="health-blocked-title">
+              {probing && !health && !healthError ? '正在检查后端依赖…' : '后端依赖未就绪'}
+            </div>
+            <p className="health-blocked-desc">
+              会话与文档列表依赖 PostgreSQL，知识库检索依赖 Milvus。
+              请先启动对应服务；恢复后会自动重试，也可以点上方"重新检查"。
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* 主内容区：三个视图互斥显示（不卸载聊天状态，切回来还在） */}
+            {view === 'chat' && (
+              <ChatView
+                messages={messages}
+                streaming={streaming}
+                loadingHistory={loadingHistory}
+                mode={mode}
+                onModeChange={setMode}
+                onSend={handleSend}
+              />
+            )}
 
-      {view === 'docs' && (
-        <DocumentListView
-          refreshKey={docsRefreshKey}
-          onChanged={() => setDocsRefreshKey((key) => key + 1)}
-          onGoUpload={() => setView('upload')}
-        />
-      )}
+            {view === 'upload' && (
+              <UploadView
+                // 入库成功：让文档列表下次进入时重新拉取
+                onUploaded={() => setDocsRefreshKey((key) => key + 1)}
+                onGoDocs={() => setView('docs')}
+              />
+            )}
+
+            {view === 'docs' && (
+              <DocumentListView
+                refreshKey={docsRefreshKey}
+                onChanged={() => setDocsRefreshKey((key) => key + 1)}
+                onGoUpload={() => setView('upload')}
+              />
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }

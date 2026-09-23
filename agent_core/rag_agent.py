@@ -12,6 +12,7 @@
 
 import asyncio
 import logging
+import os
 import uuid
 from typing import Any, Literal, Sequence
 
@@ -23,7 +24,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from db.postgres import connection  # 基础设施层：连接池 / checkpointer
 from rag_component.pipeline import retrieve_from_vector_db
 from rag_component.rerank import aget_rerank_chunks
-from agent_core.llm_client import llm, route_llm, condense_llm
+from agent_core.llm_client import llm, route_llm, condense_llm, get_jev_client
 
 load_dotenv(override=True)
 
@@ -31,18 +32,18 @@ logger = logging.getLogger(__name__)
 
 
 class OverAllState(MessagesState):
-    user_query: str          # 用户本轮输入的原始问题
-    standalone_query: str    # condense 改写后的独立问题（路由/检索用它）
-    mode: str                # 本轮检索策略："auto" | "retrieve" | "direct"
-    need_retrieve: bool      # 路由判定结果：True=去检索，False=直接回答
+    user_query: str  # 用户本轮输入的原始问题
+    standalone_query: str  # condense 改写后的独立问题（路由/检索用它）
+    mode: str  # 本轮检索策略："auto" | "retrieve" | "direct"
+    need_retrieve: bool  # 路由判定结果：True=去检索，False=直接回答
     retrieve_chunks: list[dict]
     rerank_chunks: Sequence[Document]
-    context_text: str        # 本轮检索上下文块；直接回答分支为空串
+    context_text: str  # 本轮检索上下文块；直接回答分支为空串
 
 
 class InputState(MessagesState):
     user_query: str
-    mode: str                # 必须也声明在 InputState，否则入口处会被 map_input 过滤掉
+    mode: str  # 必须也声明在 InputState，否则入口处会被 map_input 过滤掉
 
 
 # 统一 system 提示词：首轮注入一次后常驻历史；靠用户消息里有无"上下文："块区分行为
@@ -104,6 +105,12 @@ DOMAIN_KEYWORDS = (
 )
 
 
+ROUTE_BACKEND = os.getenv("ROUTE_BACKEND", "llm").lower()
+
+# Jev 的 noul 是"need_retrieve 为真"的校准概率，超过阈值才判检索；阈值越低越倾向多搜一次
+JEV_ROUTE_THRESHOLD = float(os.getenv("Jev_ROUTE_THRESHOLD", "0.5"))
+
+
 def _quick_route(query: str) -> bool | None:
     """规则前置判断：True=确信要检索，False=确信不用，None=交给 LLM 分类。"""
     q = query.strip()
@@ -118,6 +125,31 @@ def _quick_route(query: str) -> bool | None:
         return True
 
     return None
+
+
+async def _route_decide(query: str) -> bool:
+    """LLM 路由统一入口：按 ROUTE_BACKEND 分发到 Jev 或 route_llm，返回 need_retrieve。"""
+    if ROUTE_BACKEND == "jev":
+        from typesafe_sdk import Noul
+
+        resp = await get_jev_client().system_one(
+            state=query,
+            questions={
+                "need_retrieve": Noul(
+                    instructions=f"{ROUTE_SYSTEM_PROMPT}\n需要查询知识库吗？"
+                )
+            },
+        )
+        prob = resp.answers["need_retrieve"].noul
+        return prob >= JEV_ROUTE_THRESHOLD
+
+    result = await route_llm.ainvoke(
+        [
+            {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
+            {"role": "user", "content": query},
+        ]
+    )
+    return result.need_retrieve
 
 
 def _recent_dialogue(
@@ -214,23 +246,15 @@ async def route_node(state: OverAllState) -> OverAllState:
         # 1) 先走规则，能确定就不花 LLM 的钱和时间
         decision = _quick_route(query)
 
-        # 2) 规则说不准 → LLM 二分类；分类失败保守降级为检索（漏知识库比多检索一次代价大）
+        # 2) 规则说不准 → LLM/Jev 二分类；分类失败保守降级为检索（漏知识库比多检索一次代价大）
         if decision is None:
             try:
-                result = await route_llm.ainvoke(
-                    [
-                        {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
-                        {"role": "user", "content": query},
-                    ]
-                )
-                decision = result.need_retrieve
+                decision = await _route_decide(query)
             except Exception as e:
                 logger.warning("路由分类失败，降级为检索：%s", e)
                 decision = True
 
-    logger.info(
-        "路由结果 need_retrieve=%s | mode=%s | query=%s", decision, mode, query
-    )
+    logger.info("路由结果 need_retrieve=%s | mode=%s | query=%s", decision, mode, query)
 
     # 用户原句统一在这里写进历史（route_node 必然执行，分支节点不会漏写）。
     # 用 dict 而非 HumanMessage 实例：stream_mode="messages" 只推 BaseMessage 实例，
@@ -325,7 +349,7 @@ async def llm_node(state: OverAllState) -> OverAllState:
     else:
         current = HumanMessage(content=state["user_query"])
 
-    final_messages = history+[current]
+    final_messages = history + [current]
 
     return {"messages": [await llm.ainvoke(final_messages)]}
 
@@ -424,9 +448,7 @@ async def ask_stream(query: str, thread_id: str | None = None, mode: str = "auto
 async def aget_history(thread_id: str) -> list[BaseMessage]:
     """读取会话已持久化的对话（不含 system）；不存在返回空列表。"""
     graph = await get_graph()
-    snapshot = await graph.aget_state(
-        config={"configurable": {"thread_id": thread_id}}
-    )
+    snapshot = await graph.aget_state(config={"configurable": {"thread_id": thread_id}})
     messages = snapshot.values.get("messages") or []
     return [m for m in messages if not isinstance(m, SystemMessage)]
 

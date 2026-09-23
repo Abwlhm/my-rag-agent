@@ -1,11 +1,14 @@
 fastapi
 httpx
 langchain
+langchain-deepseek
 langchain-mineru
+langchain-openai
 langchain_community
 langchain_core
 langchain_text_splitters
 langgraph
+langgraph-checkpoint-postgres
 psycopg
 psycopg_pool
 pydantic
@@ -13,4 +16,5 @@ pymilvus
 python-dotenv
 python-multipart
 rich
+typesafe-sdk
 uvicorn

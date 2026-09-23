@@ -197,6 +197,15 @@ async def _list_collections():
     logger.info("================== Existed_collections ==================")
 
 
+async def check_health() -> str:
+    """只读探活：列一下数据库，确认 Milvus 可达。
+
+    刻意不切库、不建集合、不读 chunk：健康检查不应产生任何副作用或额外延迟。
+    """
+    databases = await get_client().list_databases()
+    return f"已连接（{len(databases)} 个数据库）"
+
+
 def _filter_string_literal(value: str) -> str:
     """把 Python 字符串转成 Milvus filter 表达式的字符串字面量（转义反斜杠与双引号，兜底）。"""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')

@@ -25,19 +25,27 @@ GET    /api/documents/categories          已有分类（前端 datalist 候选�
 DELETE /api/documents/{doc_id}            删除文档：清 Milvus chunk + 删台账行（幂等）
 
 多轮历史由服务端 checkpointer 按 thread_id 存 PostgreSQL，前端只透传 thread_id。
+
+健康检查（供前端启动探活 / 排障；任一依赖不可用返回 503）：
+GET    /healthz                            PostgreSQL + Milvus 的只读探活
 """
+
 import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from psycopg import OperationalError as PsycopgOperationalError
+from psycopg_pool import PoolClosed, PoolTimeout
 from pydantic import BaseModel, Field
 
+from db.postgres.connection import DatabaseUnavailableError, db_error_message
 from services import chat_service
 from services import document_service
+from services import health_service
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +66,36 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+
+async def _db_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    """数据库不可用时统一返回 503 + 中文提示（原始堆栈只写日志）。"""
+    logger.warning(
+        "数据库不可用：%s %s -> %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": db_error_message(exc), "code": "database_unavailable"},
+    )
+
+
+# 既覆盖 db 层主动翻译的异常，也覆盖"池已建立但查询时连接失败"的原始驱动异常
+app.add_exception_handler(DatabaseUnavailableError, _db_unavailable_handler)
+app.add_exception_handler(PsycopgOperationalError, _db_unavailable_handler)
+app.add_exception_handler(PoolTimeout, _db_unavailable_handler)
+app.add_exception_handler(PoolClosed, _db_unavailable_handler)
+
+
+@app.get("/healthz", tags=["系统"])
+async def healthz():
+    """只读健康检查：PostgreSQL + Milvus 都正常返回 200，否则 503（前端据此决定是否报错）。"""
+    report = await health_service.check_dependencies()
+    status_code = 200 if report["status"] == "ok" else 503
+    return JSONResponse(status_code=status_code, content=report)
 
 
 class ChatRequest(BaseModel):

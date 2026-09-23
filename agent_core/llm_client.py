@@ -1,4 +1,5 @@
 import os
+from typing import Any
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
@@ -34,7 +35,6 @@ class RouteDecision(BaseModel):
 
 
 # route_llm：结构化输出约束成 RouteDecision；TAG_NOSTREAM 防止分类 token 混进回答流。
-# TODO: 使用Jev
 route_llm = llm.with_structured_output(RouteDecision).with_config(
     {
         "tags": [TAG_NOSTREAM],
@@ -49,3 +49,15 @@ condense_llm = llm.with_config(
         "configurable": {"extra_body": {"thinking": {"type": "disabled"}}},
     }
 )
+
+_jev_client: Any = None
+
+
+def get_jev_client() -> Any:
+    global _jev_client
+    if _jev_client is None:
+        from typesafe_sdk import AsyncTypeSafeClient
+
+        # 自动读 TYPESAFE_API_KEY，默认 model="jev-latest"
+        _jev_client = AsyncTypeSafeClient()
+    return _jev_client

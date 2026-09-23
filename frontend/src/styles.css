@@ -1164,3 +1164,95 @@ body,
 .mode-check {
   color: var(--accent);
 }
+
+/* ---------- 后端依赖健康状态（/healthz 探活结果） ---------- */
+.main-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.health-banner {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-sidebar);
+  background: var(--btn-new-bg);
+  color: var(--text-main);
+  font-size: 13px;
+}
+
+.health-banner.error {
+  background: var(--danger-hover-bg);
+  color: var(--danger);
+}
+
+.health-banner-title {
+  font-weight: 600;
+}
+
+.health-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  flex-shrink: 0;
+}
+
+.health-dot.ok {
+  background: #22c55e;
+}
+
+.health-check-name {
+  font-weight: 600;
+  min-width: 190px;
+}
+
+.health-check-msg {
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.health-banner.error .health-check-msg {
+  color: var(--danger);
+  opacity: 0.85;
+}
+
+.health-banner-actions {
+  margin-top: 2px;
+}
+
+.health-blocked {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 24px;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.health-blocked-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.health-blocked-desc {
+  max-width: 560px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.8;
+}

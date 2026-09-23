@@ -1,5 +1,6 @@
 __pycache__/
 assets/
+venv/
 *.pyc
 *.env
 .vscode/settings.json

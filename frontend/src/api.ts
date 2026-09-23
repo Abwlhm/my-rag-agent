@@ -8,15 +8,41 @@ import type {
   ChatMessage,
   ChatMode,
   DocumentInfo,
+  HealthReport,
   SessionInfo,
   SseEvent,
   UploadEvent,
 } from './types'
 
+/**
+ * 后端依赖探活（PostgreSQL + Milvus）。
+ * 后端在依赖不可用时返回 503，但 JSON 体仍是完整报告，所以这里按 body 解析、不按状态码抛错。
+ */
+export async function fetchHealth(): Promise<HealthReport> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 8000)
+  try {
+    const resp = await fetch('/healthz', { cache: 'no-store', signal: controller.signal })
+    const data = (await resp.json().catch(() => null)) as HealthReport | null
+    if (!data?.checks) throw new Error(`健康检查失败（HTTP ${resp.status}）`)
+    return data
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('健康检查超时：后端 8 秒内没有响应，请确认 8000 端口服务已启动')
+    }
+    if (err instanceof TypeError) {
+      throw new Error('无法连接后端：请确认 8000 端口服务已启动')
+    }
+    throw err instanceof Error ? err : new Error(String(err))
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 /** 列出所有历史会话（后端按最近活跃时间倒序返回） */
 export async function listSessions(): Promise<SessionInfo[]> {
   const resp = await fetch('/api/sessions')
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  if (!resp.ok) throw new Error(await readErrorDetail(resp))
   const data = (await resp.json()) as { sessions: SessionInfo[] }
   return data.sessions
 }
@@ -24,7 +50,7 @@ export async function listSessions(): Promise<SessionInfo[]> {
 /** 读取某个会话的聊天记录（不含 system 提示词） */
 export async function fetchMessages(threadId: string): Promise<ChatMessage[]> {
   const resp = await fetch(`/api/sessions/${encodeURIComponent(threadId)}/messages`)
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  if (!resp.ok) throw new Error(await readErrorDetail(resp))
   const data = (await resp.json()) as { messages: ChatMessage[] }
   return data.messages
 }
@@ -34,7 +60,7 @@ export async function deleteSession(threadId: string): Promise<void> {
   const resp = await fetch(`/api/sessions/${encodeURIComponent(threadId)}`, {
     method: 'DELETE',
   })
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  if (!resp.ok) throw new Error(await readErrorDetail(resp))
 }
 
 interface StreamChatParams {

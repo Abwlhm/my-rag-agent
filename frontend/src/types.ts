@@ -71,3 +71,21 @@ export type UploadEvent =
     }
   | { type: 'done'; document: DocumentInfo; chunk_count: number }
   | { type: 'error'; message: string }
+
+/** 单个依赖的健康检查结果（对应 GET /healthz 的 checks 元素） */
+export interface HealthCheck {
+  ok: boolean
+  /** 探活耗时（毫秒）；超时/异常时也有值 */
+  latency_ms: number | null
+  /** 可直接展示的中文提示 */
+  message: string
+  detail: string | null
+}
+
+/** GET /healthz 的返回结构：status=degraded 时 HTTP 状态码为 503 */
+export interface HealthReport {
+  status: 'ok' | 'degraded'
+  checks: Record<string, HealthCheck>
+  labels?: Record<string, string>
+  checked_at?: string
+}
