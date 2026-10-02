@@ -30,7 +30,13 @@ class SiliconFlowRerank(BaseDocumentCompressor):
     score_threshold: float = Field(
         default_factory=lambda: float(os.getenv("SCORE_THRESHOLD_RERANK", "0.1"))
     )  # 低于该分值的文档被过滤（0 或负数=不过滤）
-    timeout: float = 60.0  # 单次请求超时（秒）
+    # 精排超时与重试：8B 精排正常 ~0.5s，供应商偶发停顿会到数秒；超时后由上层降级
+    timeout: float = Field(
+        default_factory=lambda: float(os.getenv("RERANK_TIMEOUT_SECONDS", "6"))
+    )
+    max_retries: int = Field(
+        default_factory=lambda: int(os.getenv("RERANK_MAX_RETRIES", "1"))
+    )  # 非超时错误的重试次数；超时直接抛出，避免尾延迟翻倍
 
     def compress_documents(
         self,
@@ -54,18 +60,31 @@ class SiliconFlowRerank(BaseDocumentCompressor):
         if not documents:
             return []
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                f"{self.base_url.rstrip('/')}/rerank",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model,
-                    "query": query,
-                    "documents": [doc.page_content for doc in documents],
-                    "top_n": self.top_n,
-                },
-            )
-        response.raise_for_status()
+        attempts = max(1, self.max_retries + 1)
+        for attempt in range(1, attempts + 1):
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.post(
+                        f"{self.base_url.rstrip('/')}/rerank",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json={
+                            "model": self.model,
+                            "query": query,
+                            "documents": [doc.page_content for doc in documents],
+                            "top_n": self.top_n,
+                        },
+                    )
+                response.raise_for_status()
+                break
+            except httpx.TimeoutException:
+                # 超时不重试：再等一轮只会把 TTFT 翻倍，交给上层降级
+                raise
+            except Exception as exc:  # noqa: BLE001 —— 连接/5xx 等有限重试
+                if attempt >= attempts:
+                    raise  # 最后一次仍失败：直接抛出，由上层降级
+                logger.warning("rerank 失败（第 %s/%s 次），准备重试：%s", attempt, attempts, exc)
+                await asyncio.sleep(0.3 * attempt)
+
         results: Any = response.json()["results"]  # [{index, relevance_score}, ...]
 
         # 按返回顺序构造新 Document，打分写进 metadata，并过滤低相关文档
@@ -102,16 +121,31 @@ def _print_rerank_chunks(rerank_chunks):
 async def aget_rerank_chunks(
     retrieve_chunks: list[dict], query: str
 ) -> Sequence[Document]:
-    """把 Milvus 的检索结果转成 Document 后做重排"""
+    """把 Milvus 的检索结果转成 Document 后做重排；精排失败时降级为 RRF 前 top_n 条。"""
     retrieve_docs = [
         Document(
             page_content=chunk["entity"]["text"], metadata=chunk["entity"]["metadata"]
         )
         for chunk in retrieve_chunks
     ]
-    rerank_chunks = await compressor.acompress_documents(
-        documents=retrieve_docs, query=query
-    )
+    if not retrieve_docs:
+        return []
+    try:
+        rerank_chunks = await compressor.acompress_documents(
+            documents=retrieve_docs, query=query
+        )
+    except Exception as exc:  # noqa: BLE001 —— 精排不可用不应让整轮问答失败
+        logger.warning(
+            "精排失败（%s），降级用 RRF 前 top_n 条：%s", type(exc).__name__, exc
+        )
+        top_n = int(getattr(compressor, "top_n", 5) or 5)
+        rerank_chunks = []
+        for document in retrieve_docs[:top_n]:
+            fallback = Document(
+                page_content=document.page_content,
+                metadata={**document.metadata, "relevance_score": 0.0, "rerank_fallback": True},
+            )
+            rerank_chunks.append(fallback)
     _print_rerank_chunks(rerank_chunks)
     return rerank_chunks
 

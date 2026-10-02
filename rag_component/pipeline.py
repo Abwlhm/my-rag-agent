@@ -7,15 +7,27 @@
 import asyncio
 import inspect
 import logging
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from constants import STEP_PERCENT  # 跨层共享的进度常量
-from db.milvus.client import create_rag_db, upsertToMilvus, retrieve
+from db.milvus.client import (
+    RETRIEVE_CANDIDATE_LIMIT,
+    create_rag_db,
+    retrieve,
+    retrieve_sparse_only,
+    upsertToMilvus,
+)
 from rag_component.embedding import embedding_model
 from rag_component.loader import aload_document
 from rag_component.splitter import split_docs
+
+# 本模块自己读 .env：超时/重试是运行期可调参数，不依赖调用方先加载环境变量
+load_dotenv(override=True)
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +36,37 @@ ProgressCallback = Callable[[dict], Awaitable[None] | None]
 
 # 向量化的分批大小（避免被嵌入服务按条数/长度拒掉）
 EMBED_BATCH_SIZE = 32
+
+# RETRIEVE_CANDIDATE_LIMIT（生产检索交给精排的候选数）定义在 db 层，与 retrieve() 的默认值同源，
+# 通过 .env 调整；默认 20 的依据见 README 评测章节（10 会截断答案片段）。
+
+# query embedding 超时/重试：供应商偶发停顿曾把单次检索拖到 100s+，这里做硬超时；
+# 超时不重试（否则尾延迟翻倍），其他异常最多重试 EMBED_MAX_RETRIES 次；
+# 最终失败时降级为"BM25-only 检索"，避免直接把整题变成拒答。
+EMBED_TIMEOUT_SECONDS = float(os.getenv("EMBED_TIMEOUT_SECONDS", "6"))
+EMBED_MAX_RETRIES = int(os.getenv("EMBED_MAX_RETRIES", "1"))
+
+
+async def _aembed_query(query: str) -> list[float]:
+    """带超时与有限重试的 query 向量化。
+
+    超时直接抛出，由 retrieve_from_vector_db 降级为 BM25-only 检索；
+    BM25 也失败时再由 retrieve_node 降级为空上下文。
+    """
+    attempts = EMBED_MAX_RETRIES + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            return await asyncio.wait_for(
+                embedding_model.aembed_query(query), timeout=EMBED_TIMEOUT_SECONDS
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            raise
+        except Exception:
+            if attempt >= attempts:
+                raise
+            logger.warning("query embedding 失败（第 %s/%s 次），准备重试", attempt, attempts)
+            await asyncio.sleep(0.3 * attempt)
+    raise RuntimeError("unreachable")
 
 
 def _print_retrieve_chunks(retrieve_chunks: list[dict]):
@@ -158,9 +201,23 @@ async def upload_new_file(file_path: str) -> int:
     return await ingest_file(file_path, doc_id=uuid.uuid4().hex)
 
 
-async def retrieve_from_vector_db(query: str, limit: int = 10) -> list[dict]:
-    """混合检索：稠密向量（COSINE）+ BM25 稀疏（查询文本交服务端分词），RRF 融合返回 top-limit。"""
-    query_vector = await embedding_model.aembed_query(query)
+async def retrieve_from_vector_db(query: str, limit: int | None = None) -> list[dict]:
+    """混合检索：稠密向量（COSINE）+ BM25 稀疏（查询文本交服务端分词），RRF 融合返回 top-limit。
+
+    limit 缺省时用 RETRIEVE_CANDIDATE_LIMIT（.env 可调，默认 20）。评测发现只取 10 个 chunk 时
+    答案片段经常在进入精排前就被截断（自建集答案片段进候选率仅 68%）；20 时到 100%，
+    代价是精排输入变长（约 +250ms P50）。
+    """
+    limit = RETRIEVE_CANDIDATE_LIMIT if limit is None else int(limit)
+    try:
+        query_vector = await _aembed_query(query)
+    except Exception as exc:  # noqa: BLE001 —— 稠密路不可用时降级 BM25，保住可回答性
+        logger.warning(
+            "query embedding 超时/失败（%s），降级为 BM25-only 检索：%s",
+            type(exc).__name__,
+            exc,
+        )
+        return await retrieve_sparse_only(query, limit=limit)
     retrieve_chunks = await retrieve(
         query_vector=query_vector, query_text=query, limit=limit
     )

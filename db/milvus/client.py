@@ -28,6 +28,13 @@ db_name = os.getenv("MILVUS_DB_NAME", "rag_demo")
 collection_name = os.getenv("MILVUS_COLLECTION_NAME", "docs")
 Embedding_DIM = int(os.getenv("MILVUS_EMBEDDING_DIM", "4096"))  # 建集合时校验向量维度用
 
+# 检索返回条数默认值（.env 可调，默认 20）：评测显示只取 10 时答案片段经常在进精排前被截断
+# （自建集答案片段进候选率 68% → 20 时 100%），代价是精排输入变长（约 +250ms P50）。
+RETRIEVE_CANDIDATE_LIMIT = int(os.getenv("RETRIEVE_CANDIDATE_LIMIT", "20"))
+
+# 单次混合检索超时（秒）：正常约 50ms，超时后由上层降级为空上下文，避免供应商停顿拖长 TTFT
+MILVUS_SEARCH_TIMEOUT_SECONDS = float(os.getenv("MILVUS_SEARCH_TIMEOUT_SECONDS", "3"))
+
 logger = logging.getLogger(__name__)
 
 # ---- 异步 Milvus 客户端（模块级单例）----
@@ -266,7 +273,34 @@ async def aclose():
     await get_client().close()
 
 
-async def retrieve(query_vector: list[float], query_text: str, limit: int = 10) -> list[dict]:
+async def retrieve_sparse_only(
+    query_text: str,
+    limit: int = RETRIEVE_CANDIDATE_LIMIT,
+    timeout: float | None = None,
+) -> list[dict]:
+    """降级检索：只走 BM25 稀疏路（稠密 embedding 超时/不可用时使用）。
+
+    返回结构与 retrieve() 一致，方便上层无感降级到"BM25 召回 → 精排 → 生成"。
+    """
+    milvus_client = get_client()
+    results = await milvus_client.search(
+        collection_name=collection_name,
+        data=[query_text],
+        anns_field="sparse_vector",
+        search_params={"metric_type": "BM25"},
+        limit=limit,
+        output_fields=["id", "text", "source", "metadata"],
+        timeout=MILVUS_SEARCH_TIMEOUT_SECONDS if timeout is None else timeout,
+    )
+    return results[0]
+
+
+async def retrieve(
+    query_vector: list[float],
+    query_text: str,
+    limit: int = RETRIEVE_CANDIDATE_LIMIT,
+    timeout: float | None = None,
+) -> list[dict]:
     """混合检索：稠密向量 + BM25 稀疏向量，RRF 融合后返回 top-limit。
 
     稠密路传 query 的 embedding（COSINE）；稀疏路**直接传查询文本**（BM25 Function
@@ -295,5 +329,6 @@ async def retrieve(query_vector: list[float], query_text: str, limit: int = 10) 
         ranker=RRFRanker(k=60),
         limit=limit,
         output_fields=["id", "text", "source", "metadata"],
+        timeout=MILVUS_SEARCH_TIMEOUT_SECONDS if timeout is None else timeout,
     )
     return results[0]

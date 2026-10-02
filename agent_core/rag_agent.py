@@ -291,7 +291,11 @@ async def direct_node(state: OverAllState) -> OverAllState:
 
 async def retrieve_node(state: OverAllState) -> OverAllState:
     # 用改写后的独立问题检索：多轮追问（"它多少钱？"）也能召回对内容
-    retrieve_chunks = await retrieve_from_vector_db(state["standalone_query"])
+    try:
+        retrieve_chunks = await retrieve_from_vector_db(state["standalone_query"])
+    except Exception as exc:  # noqa: BLE001 —— 检索不可用（超时/供应商异常）时降级为拒答
+        logger.warning("检索失败，降级为空上下文：%s", exc)
+        retrieve_chunks = []
     return {"retrieve_chunks": retrieve_chunks}
 
 
@@ -351,7 +355,12 @@ async def llm_node(state: OverAllState) -> OverAllState:
 
     final_messages = history + [current]
 
-    return {"messages": [await llm.ainvoke(final_messages)]}
+    try:
+        answer = await llm.ainvoke(final_messages)
+    except Exception as exc:  # noqa: BLE001 —— 模型超时/不可用时给可读兜底，不把 500 抛给前端
+        logger.error("生成失败（超时/供应商异常），返回兜底话术：%s", exc)
+        answer = AIMessage(content="抱歉，模型服务响应超时，请稍后重试。")
+    return {"messages": [answer]}
 
 
 builder = StateGraph(state_schema=OverAllState, input_schema=InputState)

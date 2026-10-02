@@ -15,6 +15,9 @@ llm = init_chat_model(
     base_url=os.getenv("DeepSeek_BASE_URL"),
     temperature=0.7,
     reasoning_effort="low",
+    # 超时/重试：供应商偶发卡住时不再无限等待；重试由 openai 客户端负责
+    timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "60")),
+    max_retries=int(os.getenv("LLM_MAX_RETRIES", "1")),
     configurable_fields=("extra_body",),
     model_kwargs={"tools": []},
     extra_body={

@@ -4,3 +4,10 @@ venv/
 *.pyc
 *.env
 .vscode/settings.json
+
+# 评测产物：第三方语料/观测缓存/逐题明细不入库（报告与索引要入库）
+eval/data/raw/
+eval/data/prepared/
+eval/cache/
+eval/runs/*/detail_*.jsonl
+eval/runs/*/http_server.log
