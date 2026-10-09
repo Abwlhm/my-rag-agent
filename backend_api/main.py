@@ -187,7 +187,7 @@ async def upload_document(
     file_name: str = Form(default="", description="文件名；留空则用上传时的原始文件名"),
     category: str = Form(default="", description="分类（可留空 → 直接放 assets 根目录）"),
 ):
-    """上传并入库一个文档：返回 SSE 流，实时汇报各阶段进度。
+    """上传并入库一个文档：返回 SSE 流，实时推送各阶段进度。
 
     为什么体积超限也走 error 事件而不是 400：SSE 响应头在开始流式输出时已发出，
     中途错误没法再改状态码。流开始前能发现的错误（类型/分类非法）用 400 + JSON。
