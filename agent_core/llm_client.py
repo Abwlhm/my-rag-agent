@@ -13,7 +13,8 @@ llm = init_chat_model(
     model_provider="deepseek",
     api_key=os.getenv("DeepSeek_API_KEY"),
     base_url=os.getenv("DeepSeek_BASE_URL"),
-    temperature=float(os.getenv("LLM_TEMPERATURE", "0.5")),
+    # 答案 / 路由 / 改写共用：与 .env.example 保持一致的默认温度
+    temperature=float(os.getenv("LLM_TEMPERATURE", "0.2")),
     reasoning_effort="low",
     # 超时/重试：供应商偶发卡住时不再无限等待；重试由 openai 客户端负责
     timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "60")),
