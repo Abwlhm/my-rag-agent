@@ -1,0 +1,15 @@
+{
+  "name": "golden",
+  "queries": "eval/data/synthetic/golden_v1.jsonl",
+  "corpus": null,
+  "synthetic_docs_dir": "eval/data/synthetic/docs",
+  "manifest": "eval/data/prepared/golden/manifest.json",
+  "milvus_db": "rag_eval",
+  "collection": "eval_golden_synth",
+  "default_mode": "auto",
+  "layers": ["route", "rerank", "generation"],
+  "has_route_labels": true,
+  "generation_limit": 60,
+  "perf_limit": 60,
+  "split": "test"
+}

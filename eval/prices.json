@@ -1,0 +1,17 @@
+{
+  "_comment": "单价用于成本估算。默认留 0 = 只报 token、不报金额；请按官方价目表填写（单位：元/百万 token）",
+  "verified": false,
+  "llm": {
+    "model": "deepseek-flash",
+    "input_cny_per_mtok": 1,
+    "output_cny_per_mtok": 4
+  },
+  "embedding": {
+    "model": "Qwen/Qwen3-Embedding-8B",
+    "cny_per_mtok": 0.280
+  },
+  "rerank": {
+    "model": "Qwen/Qwen3-Reranker-8B",
+    "cny_per_mtok": 0.280
+  }
+}

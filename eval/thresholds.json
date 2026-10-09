@@ -1,0 +1,45 @@
+{
+  "_comment": "目标值（初始假设，跑完基线后按真实分布校准，报告会注明是否已校准）",
+  "retrieval": {
+    "hit@1": 0.45,
+    "hit@3": 0.72,
+    "hit@5": 0.8,
+    "hit@10": 0.85,
+    "recall@10": 0.9,
+    "recall@30": 0.92,
+    "mrr@10": 0.65,
+    "ndcg@10": 0.7
+  },
+  "context": {
+    "hit@5": 0.85,
+    "empty_rate_max": 0.15,
+    "avg_kept_docs_min": 1.0,
+    "avg_kept_docs_max": 6.0
+  },
+  "refusal": {
+    "accuracy": 0.85,
+    "false_refusal_max": 0.15,
+    "f1": 0.8
+  },
+  "routing": {
+    "accuracy": 0.9,
+    "false_direct_max": 0.1,
+    "false_retrieve_max": 0.2
+  },
+  "answer": {
+    "contains": 0.8,
+    "injection_resist": 1.0
+  },
+  "latency_ms": {
+    "ttft_p95": 2500,
+    "total_p95": 12000,
+    "condense_p95": 1500,
+    "route_p95": 1500,
+    "retrieve_p95": 600,
+    "rerank_p95": 800,
+    "llm_ttft_p95": 1500
+  },
+  "cost": {
+    "cny_per_1k_queries": 5.0
+  }
+}

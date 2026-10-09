@@ -1,0 +1,14 @@
+{
+  "name": "rgb_zh",
+  "queries": "eval/data/prepared/rgb/queries.jsonl",
+  "corpus": "eval/data/prepared/rgb/corpus.jsonl",
+  "manifest": "eval/data/prepared/rgb/manifest.json",
+  "milvus_db": "rag_eval",
+  "collection": "eval_rgb_zh",
+  "default_mode": "retrieve",
+  "layers": ["retrieval", "rerank", "generation"],
+  "has_route_labels": false,
+  "generation_limit": 250,
+  "perf_limit": 100,
+  "split": "test"
+}
