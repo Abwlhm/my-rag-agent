@@ -2,7 +2,7 @@ r"""docs_check.py —— 文档入库链路冒烟测试（不依赖 MinerU，只
 
 覆盖：plan_upload 校验、save_upload 限流、ingest 全流程、覆盖上传、删除、失败路径、清理。
 运行（cwd 必须是工作区根目录）：
-    & "D:\Python\Python314\python.exe" -m test.docs_check
+    python -X utf8 -m test.docs_check
 
 前置条件：Milvus(19530) 与 PostgreSQL(5432) 在运行；Windows 上 psycopg 异步必须用
 SelectorEventLoop，且所有异步操作要在同一个 asyncio.run 里跑完（连接池绑定事件循环）。

@@ -2,7 +2,7 @@
 
 验证：依赖方向检查、建池建表、图编译、一轮真实流式问答 → 读历史 → 会话列表 → 删除 → 收尾。
 运行方式（项目根目录）：
-    & "D:\\Python\\Python314\\python.exe" -m test.persistence_check
+    python -X utf8 -m test.persistence_check
 
 注意：Windows 上 psycopg(异步) 必须用 SelectorEventLoop（脚本末尾已处理）。
 """

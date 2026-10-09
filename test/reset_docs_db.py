@@ -4,7 +4,7 @@ r"""reset_docs_db.py —— 重建"知识库文档"存储（谨慎使用：会�
 assets 下的原始文件不会被删除。适用于集合结构变化、无法增量使用时。
 
 运行（cwd 必须是工作区根目录）：
-    & "D:\Python\Python314\python.exe" -m test.reset_docs_db
+    python -X utf8 -m test.reset_docs_db
 """
 
 import asyncio
